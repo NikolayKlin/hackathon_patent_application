@@ -13,6 +13,7 @@ from zipfile import BadZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
+from bisect import bisect_right
 
 if __package__:
     from .parsers import DEFAULT_PNG_DIR, SdfRecord, parse_sdf
@@ -258,6 +259,23 @@ def match_records(
     }
     return renumber_registry(registry, order=order, assay=assay), report
 
+def categorize(ic50: float, scale: list[float]) -> str:
+
+"""
+Границы категорий расставлены так:
+A: (0.0 , scale[0])
+B: [scale[0], scale[1])
+C: [scale[1], scale[2])
+D: [scale[2], +бесконечность)
+
+"""
+    if len(scale) != 3:
+        raise ValueError("Пороги задаются 3 числами, задайте ровно 3 числа")
+    if not (0 < scale[0] <= scale[1] <= scale[2]):
+        raise ValueError("Пороги должны быть положительными и отсортироваными по возрастанию")
+
+    index = bisect_right(scale, ic50)
+    return "ABCD"[index]
 
 def main() -> None:
     cli = argparse.ArgumentParser(description="Сверить IC50 в Excel и SDF и пронумеровать соединения")
