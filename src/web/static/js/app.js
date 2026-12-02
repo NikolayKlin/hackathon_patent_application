@@ -35,7 +35,7 @@ function setStatus(text = "") {
 }
 
 async function checkedFetch(url, options = {}) {
-    const response = await fetch(url, options);
+    const response = await fetch(new URL(url, window.location.origin), options);
 
     if (!response.ok) {
         let message = `Ошибка запроса (${response.status}).`;
