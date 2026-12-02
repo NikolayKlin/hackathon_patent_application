@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -136,10 +137,8 @@ def _write_structure_png(mol: Chem.Mol, path: Path) -> None:
             temp_path.unlink(missing_ok=True)
 
 
-def parse_sdf(
-    sdf_path: str | Path, png_dir: str | Path = DEFAULT_PNG_DIR
-) -> list[SdfRecord]:
-    """Return one record per molecule and write its PNG in a per-source folder."""
+def iter_sdf_molecules(sdf_path: str | Path) -> Iterator[tuple[int, Chem.Mol]]:
+    """Read numbered records with their SUP groups expanded, without rendering images."""
     path = Path(sdf_path)
     source = path.read_text(encoding="utf-8-sig")
     if not source.strip():
@@ -147,10 +146,9 @@ def parse_sdf(
 
     supplier = Chem.SDMolSupplier()
     supplier.SetData(source, removeHs=False)
-    output_dir = Path(png_dir) / path.stem
+    if not len(supplier):
+        raise ValueError(f"{path.name}: файл SDF не содержит записей")
 
-    records: list[SdfRecord] = []
-    drawings: list[tuple[Chem.Mol, Path]] = []
     for index, mol in enumerate(supplier, start=1):
         location = f"{path.name}, запись {index}"
         if mol is None:
@@ -158,11 +156,27 @@ def parse_sdf(
 
         try:
             structure = _expand_sup_groups(mol)
+        except (RuntimeError, ValueError) as error:
+            raise ValueError(f"{location}: {error}") from error
+        yield index, structure
+
+
+def parse_sdf(
+    sdf_path: str | Path, png_dir: str | Path = DEFAULT_PNG_DIR
+) -> list[SdfRecord]:
+    """Return one record per molecule and write its PNG in a per-source folder."""
+    path = Path(sdf_path)
+    output_dir = Path(png_dir) / path.stem
+    records: list[SdfRecord] = []
+    drawings: list[tuple[Chem.Mol, Path]] = []
+    for index, structure in iter_sdf_molecules(path):
+        location = f"{path.name}, запись {index}"
+        try:
             key = inchi.MolToInchiKey(structure)
             if not key:
                 raise ValueError("не удалось вычислить InChIKey")
 
-            compound_no = _read_property(mol, "Compound_No")
+            compound_no = _read_property(structure, "Compound_No")
             png_path = output_dir / f"record_{index:03d}.png"
             records.append({
                 "record_index": index,
@@ -170,18 +184,15 @@ def parse_sdf(
                 "smiles": Chem.MolToSmiles(structure, canonical=True, isomericSmiles=True),
                 "inchikey": key,
                 "formula": rdMolDescriptors.CalcMolFormula(structure),
-                "usp1_ic50_nm": _read_ic50(mol, "USP1_IC50_nM"),
-                "mda_ic50_nm": _read_ic50(mol, "MDA_MB_436_IC50_nM"),
-                "usp1_category_sdf": _read_property(mol, "USP1_IC50_Category"),
-                "mda_category_sdf": _read_property(mol, "MDA_MB_436_IC50_Category"),
+                "usp1_ic50_nm": _read_ic50(structure, "USP1_IC50_nM"),
+                "mda_ic50_nm": _read_ic50(structure, "MDA_MB_436_IC50_nM"),
+                "usp1_category_sdf": _read_property(structure, "USP1_IC50_Category"),
+                "mda_category_sdf": _read_property(structure, "MDA_MB_436_IC50_Category"),
                 "png_path": str(png_path),
             })
             drawings.append((structure, png_path))
         except (RuntimeError, ValueError) as error:
             raise ValueError(f"{location}: {error}") from error
-
-    if not records:
-        raise ValueError(f"{path.name}: файл SDF не содержит записей")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     for structure, png_path in drawings:
