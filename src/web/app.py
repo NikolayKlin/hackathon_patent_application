@@ -330,4 +330,4 @@ def upload_too_large(_error):
     return jsonify(error="За один раз можно отправить до 100 МБ."), 413
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")))
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")))
