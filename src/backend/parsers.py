@@ -28,7 +28,7 @@ _SUP_FRAGMENTS = {
     "Ph": "c1ccccc1",
 }
 
-type SdfRecord = dict[str, str | int | float | None]
+SdfRecord = dict[str, str | int | float | None]
 
 
 def _read_property(source: Chem.Mol | Chem.SubstanceGroup, name: str) -> str | None:
