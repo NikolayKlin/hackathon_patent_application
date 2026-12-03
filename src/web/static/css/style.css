@@ -647,3 +647,13 @@ body {
         grid-template-rows: auto;
     }
 }
+
+@media (min-width: 801px) {
+    .app-shell {
+        grid-template-columns: 20vw minmax(0, 1fr);
+    }
+}
+
+.workspace {
+    padding-top: calc(var(--pad) / 4);
+}
