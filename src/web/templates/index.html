@@ -1,3 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Патентный ассистент</title>
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<div class="app-shell">
+    <aside class="sidebar">
+        <div class="brand">Патентный ассистент</div>
+
+        <nav aria-label="Этапы работы">
+            <ol class="progress">
+                {% for title in [
+                    "Загрузка файлов",
+                    "Выбор компонентов",
+                    "Правка заявки",
+                    "Заявка готова"
+                ] %}
+                    <li class="progress-step" data-step="{{ loop.index }}">
+                        <span class="step-number">{{ loop.index }}</span>
+                        <span>{{ title }}</span>
+                    </li>
+                {% endfor %}
+            </ol>
+        </nav>
+
+        <div class="sidebar-actions">
+            <button id="next-button" class="primary" type="button">Далее</button>
+            <button id="back-button" type="button">Сбросить</button>
+        </div>
+
+        <div id="status" class="status" role="status"></div>
+    </aside>
+
+    <main id="workspace" class="workspace">
+
+        <!-- Этап 1 -->
+        <section class="stage upload-stage" data-stage="1"
+                 aria-label="Загрузка файлов">
+            <div class="upload-grid">
+                {% for kind, group in file_groups.items() %}
+                    <section class="box upload-box" data-kind="{{ kind }}">
+                        <h2 class="small-heading">{{ group.title }}</h2>
+
+                        <label class="file-picker">
+                            <span>Выбрать файлы</span>
+                            <input type="file"
+                                   multiple
+                                   accept="{{ group.extensions | join(',') }}"
+                                   aria-label="{{ group.title }}">
+                        </label>
+
+                        <ul class="file-list"></ul>
+                    </section>
+                {% endfor %}
+            </div>
+
+            <div class="threshold-grid">
+                {% for group, title in threshold_groups.items() %}
+                    <section class="box threshold-box" data-group="{{ group }}">
+                        <h2 class="small-heading">{{ title }}</h2>
+
+                        <div class="threshold-expression">
+                            {% for default in defaults %}
+                                {% set letter = ["a", "b", "c"][loop.index0] %}
+                                <label class="threshold-term">
+                                    <span>{{ ["0 < A ≤", "< B ≤", "< C ≤"][loop.index0] }}</span>
+                                    <span class="number-field">
+                                        <input type="text"
+                                               inputmode="decimal"
+                                               maxlength="40"
+                                               autocomplete="off"
+                                               placeholder="{{ default }}"
+                                               data-threshold="{{ group }}_{{ letter }}"
+                                               aria-label="{{ title }}, верхний порог {{ letter | upper }}">
+                                        <span>нМ</span>
+                                    </span>
+                                </label>
+                            {% endfor %}
+                            <span>&lt; D</span>
+                        </div>
+                    </section>
+                {% endfor %}
+            </div>
+        </section>
+
+        <!-- Этап 2 -->
 <section class="stage selection-stage"
          data-stage="2"
          aria-label="Выбор компонентов"
@@ -47,3 +138,48 @@
         <div id="components-list" class="component-list"></div>
     </section>
 </section>
+
+        <!-- Этап 3 -->
+        <section class="stage correction-stage" data-stage="3"
+                 aria-label="Правка заявки" hidden>
+            <label class="section-picker">
+                <select id="correction-section">
+                    <option value="all" selected>Правка всей заявки</option>
+                    {% for key, title in section_names.items() %}
+                        <option value="{{ key }}">Правка {{ title }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+
+            <div class="correction-columns">
+                <section class="preview-column">
+                    <h1>Просмотр заявки / раздела</h1>
+                    <div id="draft-preview" class="box draft-preview"></div>
+                </section>
+
+                <textarea id="correction-text"
+                          placeholder="Что исправить"
+                          aria-label="Что исправить"></textarea>
+            </div>
+        </section>
+
+        <!-- Этап 4 -->
+        <section class="stage ready-stage" data-stage="4"
+                 aria-labelledby="ready-title" hidden>
+            <h1 id="ready-title">Заявка готова</h1>
+            <div id="ready-preview" class="box document-viewer"
+                 role="region" aria-label="Просмотр файла заявки"
+                 tabindex="0"></div>
+        </section>
+
+    </main>
+</div>
+
+<script id="initial-files" type="application/json">{{ files | tojson }}</script>
+<script id="section-names" type="application/json">{{ section_names | tojson }}</script>
+
+<script defer src="{{ url_for('static', filename='js/jszip.min.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/docx-preview.min.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
