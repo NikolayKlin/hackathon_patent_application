@@ -5,12 +5,13 @@
     --gray: #707070;
     --white: #ffffff;
 
-    --font-base: 14px;
-    --font-large: 20px;
+    --font-base: 21px;
+    --font-large: 30px;
     --radius: 12px;
     --line: 1px;
     --pad: clamp(16px, 2vw, 28px);
     --gap: 14px;
+    --step-size: 48px;
 }
 
 * {
@@ -21,11 +22,9 @@
     display: none !important;
 }
 
-
-
 body {
     margin: 0;
-    font: var(--font-base)/1.45 Arial, sans-serif;
+    font: var(--font-base)/1.45 "Segoe UI", system-ui, sans-serif;
     color: var(--black);
     background: var(--white);
 }
@@ -58,6 +57,8 @@ h3 {
     font-size: var(--font-base);
     font-weight: 700;
 }
+
+/* Общие элементы интерфейса */
 
 button,
 select,
@@ -102,69 +103,111 @@ button:disabled {
     cursor: default;
 }
 
-button:not(:disabled):hover,
+button:not(:disabled, .primary):hover,
 .file-picker:hover {
-    border-color: var(--purple-dark);
     color: var(--purple-dark);
+    border-color: var(--purple-dark);
 }
 
-button.primary,
-button.primary:not(:disabled):hover {
+button.primary {
     color: var(--white);
     background: var(--purple-dark);
     border-color: var(--purple-dark);
 }
 
-/* Общая компоновка и панель слева */
+.status,
+.muted {
+    color: var(--gray);
+    overflow-wrap: anywhere;
+}
+
+.status:empty {
+    display: none;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--gray);
+    opacity: 1;
+}
+
+/* Основная компоновка */
 
 .app-shell {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 4fr);
-    min-height: 100vh;
+    grid-template-columns: 20vw minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+}
+
+.sidebar,
+.workspace {
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .sidebar {
     display: flex;
     flex-direction: column;
-    align-items: stretch;
     gap: 28px;
-    min-width: 0;
     padding: var(--pad);
     background: var(--purple-light);
     border-right: var(--line) solid var(--black);
 }
 
-.progress {
-    display: grid;
-    gap: 0;
-    list-style: none;
+.workspace {
+    padding: calc(var(--pad) / 4) var(--pad) var(--pad);
+}
+
+.stage {
+    min-width: 0;
+    height: max(640px, calc(100vh - var(--pad) - var(--pad)));
+    height: max(640px, calc(100dvh - var(--pad) - var(--pad)));
+    gap: var(--gap);
+}
+
+/* Прогресс и кнопки боковой панели */
+
+.progress,
+.file-list {
     margin: 0;
     padding: 0;
+    list-style: none;
+}
+
+.progress {
+    display: grid;
 }
 
 .progress-step {
     position: relative;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-columns: var(--step-size) minmax(0, 1fr);
     align-items: center;
     gap: 10px;
-    min-height: 52px;
+    min-height: 68px;
 }
 
 .progress-step:not(:last-child)::after {
-    position: absolute;
-    top: calc(50% + 16px);
-    left: 16px;
-    height: calc(100% - 32px);
     content: "";
+    position: absolute;
+    top: calc(50% + var(--step-size) / 2);
+    left: calc(var(--step-size) / 2);
+    height: calc(100% - var(--step-size));
     border-left: var(--line) solid var(--black);
 }
 
-.step-number {
+.step-number,
+.arrow {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--step-size);
+    height: var(--step-size);
+}
+
+.step-number {
     background: var(--purple-light);
 }
 
@@ -183,49 +226,35 @@ button.primary:not(:disabled):hover {
 }
 
 .sidebar-actions {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, 64px);
     gap: 8px;
+    flex-shrink: 0;
 }
 
 .sidebar-actions button {
-    flex: 1 1 auto;
-}
-
-.status,
-.muted {
-    color: var(--gray);
-    overflow-wrap: anywhere;
-}
-
-.status:empty {
-    display: none;
-}
-
-.workspace {
-    min-width: 0;
-    padding: var(--pad);
-}
-
-.stage {
-    height: max(640px, calc(100vh - var(--pad) - var(--pad)));
-    height: max(640px, calc(100dvh - var(--pad) - var(--pad)));
-    min-width: 0;
-    gap: var(--gap);
-}
-
-/* Этап 1 */
-
-.upload-stage {
     display: grid;
-    grid-template-rows: minmax(0, 2fr) minmax(0, 1fr);
+    place-items: center;
+    min-width: 0;
+    padding: 4px 8px;
+    line-height: 1.2;
+    text-align: center;
 }
 
+/* Этап 1: загрузка файлов и пороги */
+
+.upload-stage,
 .upload-grid,
 .threshold-grid {
     display: grid;
-    gap: var(--gap);
+    gap: calc(var(--gap) - 1px) var(--gap);
     min-height: 0;
+}
+
+.upload-stage {
+    height: 100%;
+    grid-template-rows: minmax(0, 2fr) minmax(min-content, 1fr);
 }
 
 .upload-grid {
@@ -234,7 +263,7 @@ button.primary:not(:disabled):hover {
 }
 
 .threshold-grid {
-    grid-template-rows: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(min-content, 1fr));
 }
 
 .upload-box,
@@ -244,14 +273,18 @@ button.primary:not(:disabled):hover {
 .draft-preview {
     min-width: 0;
     min-height: 0;
-    padding: 16px;
+}
+
+.upload-box,
+.threshold-box {
+    display: flex;
+    flex-direction: column;
+    padding: 15px 16px;
 }
 
 .upload-box {
-    display: flex;
-    flex-direction: column;
     align-items: flex-start;
-    gap: 10px;
+    gap: 9px;
 }
 
 .file-picker {
@@ -273,10 +306,7 @@ button.primary:not(:disabled):hover {
 .file-list {
     width: 100%;
     min-height: 0;
-    margin: 0;
-    padding: 0;
     overflow: auto;
-    list-style: none;
 }
 
 .file-row {
@@ -284,7 +314,7 @@ button.primary:not(:disabled):hover {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 0;
+    padding: 3px 0;
 }
 
 .file-row + .file-row {
@@ -306,10 +336,8 @@ button.primary:not(:disabled):hover {
 }
 
 .threshold-box {
-    display: flex;
-    flex-direction: column;
     justify-content: center;
-    gap: 8px;
+    gap: 7px;
 }
 
 .threshold-expression,
@@ -321,7 +349,7 @@ button.primary:not(:disabled):hover {
 
 .threshold-expression {
     flex-wrap: wrap;
-    gap: 6px 10px;
+    gap: 5px 10px;
 }
 
 .threshold-term {
@@ -342,13 +370,7 @@ button.primary:not(:disabled):hover {
     background: transparent;
 }
 
-input::placeholder,
-textarea::placeholder {
-    color: var(--gray);
-    opacity: 1;
-}
-
-/* Этап 2 */
+/* Этап 2: карусель и параметры */
 
 .selection-stage {
     display: grid;
@@ -360,6 +382,7 @@ textarea::placeholder {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    padding: 16px;
 }
 
 .panel-header,
@@ -375,10 +398,6 @@ textarea::placeholder {
 }
 
 .arrow {
-    display: grid;
-    place-items: center;
-    width: 38px;
-    height: 38px;
     padding: 0;
     font-size: var(--font-large);
     line-height: 1;
@@ -415,8 +434,8 @@ textarea::placeholder {
     right: 10px;
     display: none;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 40px;
+    height: 40px;
     color: var(--white);
     background: var(--purple-dark);
     border-radius: 50%;
@@ -445,24 +464,21 @@ textarea::placeholder {
     accent-color: var(--purple-dark);
 }
 
-/* Этап 3 */
+/* Этап 3: правка заявки */
 
 .correction-stage,
-.ready-stage {
+.ready-stage,
+.preview-column {
     display: flex;
     flex-direction: column;
 }
 
 .section-picker {
-    display: grid;
-    gap: 6px;
     width: min(100%, 440px);
-    font-weight: 700;
 }
 
 .section-picker select {
     width: 100%;
-    font-weight: 400;
 }
 
 .correction-columns {
@@ -474,8 +490,6 @@ textarea::placeholder {
 }
 
 .preview-column {
-    display: flex;
-    flex-direction: column;
     gap: 12px;
     min-width: 0;
     min-height: 0;
@@ -485,6 +499,11 @@ textarea::placeholder {
 .document-viewer {
     flex: 1;
     overflow: auto;
+}
+
+.draft-preview,
+#correction-text {
+    padding: 16px;
 }
 
 .draft-block + .draft-block {
@@ -502,38 +521,45 @@ textarea::placeholder {
 #correction-text {
     width: 100%;
     min-height: 0;
-    padding: 16px;
     resize: none;
 }
 
-/* Этап 4 */
+/* Этап 4: просмотр документа */
 
 .document-viewer {
-    min-height: 0;
     width: 100%;
+    min-height: 0;
     background: var(--purple-light);
 }
 
-.viewer-message {
+.viewer-message,
+.document-viewer .docx-wrapper {
     padding: 16px;
 }
 
 .document-viewer .docx-wrapper {
-    min-width: 100%;
     width: max-content;
-    padding: 16px;
+    min-width: 100%;
     background: var(--purple-light);
 }
 
-/* Узкие экраны */
+/* Планшеты: панель над рабочей областью */
 
 @media (max-width: 800px) {
     .app-shell {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto;
+        height: auto;
+        min-height: 100vh;
+    }
+
+    .sidebar,
+    .workspace {
+        overflow: visible;
     }
 
     .sidebar {
-        gap: 14px;
+        gap: var(--gap);
         border-right: 0;
         border-bottom: var(--line) solid var(--black);
     }
@@ -543,21 +569,20 @@ textarea::placeholder {
         gap: 6px;
     }
 
-    .progress-step {
-        min-height: 38px;
-    }
-
     .progress-step::after {
         display: none;
     }
 
-    .sidebar-actions {
-        max-width: 360px;
+    .upload-stage {
+        height: auto;
+        min-height: calc(100vh - var(--pad) - var(--pad));
+        grid-template-rows: minmax(min-content, 2fr) minmax(min-content, 1fr);
     }
 }
 
+/* Телефоны: карточки и колонки правки располагаются вертикально */
+
 @media (max-width: 600px) {
-    .upload-stage,
     .selection-stage,
     .correction-stage {
         height: auto;
@@ -566,14 +591,13 @@ textarea::placeholder {
     .upload-stage,
     .upload-grid,
     .threshold-grid,
-    .selection-stage,
-    .correction-columns {
+    .selection-stage {
         grid-template-rows: auto;
     }
 
     .upload-grid,
     .correction-columns {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .upload-box {
@@ -596,64 +620,4 @@ textarea::placeholder {
     .ready-stage {
         height: 80vh;
     }
-}
-
-:root {
-    --font-base: 21px;   /* было 14px */
-    --font-large: 30px;  /* было 20px */
-}
-
-body {
-    font-family: "Segoe UI", system-ui, sans-serif;
-}
-
-/* Увеличиваем элементы, в которых крупному тексту станет тесно */
-.step-number,
-.arrow {
-    width: 48px;
-    height: 48px;
-}
-
-.progress-step {
-    grid-template-columns: 48px minmax(0, 1fr);
-    min-height: 68px;
-}
-
-.progress-step:not(:last-child)::after {
-    top: calc(50% + 24px);
-    left: 24px;
-    height: calc(100% - 48px);
-}
-
-.checkmark {
-    width: 40px;
-    height: 40px;
-}
-
-/* Если пороги переносятся, строки растут, а не перекрывают друг друга */
-.upload-stage {
-    height: auto;
-    min-height: calc(100vh - var(--pad) - var(--pad));
-    grid-template-rows: minmax(min-content, 2fr) minmax(min-content, 1fr);
-}
-
-.threshold-grid {
-    grid-template-rows: repeat(2, minmax(min-content, 1fr));
-}
-
-@media (max-width: 600px) {
-    .upload-stage,
-    .threshold-grid {
-        grid-template-rows: auto;
-    }
-}
-
-@media (min-width: 801px) {
-    .app-shell {
-        grid-template-columns: 20vw minmax(0, 1fr);
-    }
-}
-
-.workspace {
-    padding-top: calc(var(--pad) / 4);
 }
