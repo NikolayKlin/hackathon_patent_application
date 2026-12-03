@@ -385,7 +385,7 @@ def generate_pharma_text():
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=300,
+            timeout=20000, ###############################################################################################
             check=True,
         )
     except subprocess.TimeoutExpired as error:
@@ -726,7 +726,7 @@ def download():
         )
 
     output.seek(0)
-    
+
     return send_file(
         output,
         mimetype=DOCX_MIME,
