@@ -17,7 +17,7 @@ from zipfile import BadZipFile
 
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
-from flask import Flask, jsonify, render_template, request, send_file, session
+from flask import Flask, jsonify, render_template, request, send_file, session, url_for
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils.exceptions import InvalidFileException
@@ -28,7 +28,7 @@ SRC_DIR = BASE_DIR.parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from backend import markush, markush_preview, matcher, parsers
+from backend import markush, markush_preview, matcher, parsers, section_prompts
 
 app = Flask(__name__)
 app.config.update(
@@ -539,7 +539,7 @@ def read_selection(data, source):
 
     return markush.select_markush(source["options"], breadth)
 
-def build_draft(data):
+def build_draft(data, *, prompt_dir=None):
     if not isinstance(data, dict):
         raise ValueError("Некорректные данные заявки.")
 
@@ -613,12 +613,43 @@ def build_draft(data):
         if text:
             notes[key] = text
 
+    if prompt_dir is not None:
+        prompts = section_prompts.build_section_prompts(
+            selection=selection,
+            registry=registry,
+            report=report,
+            synthetic_files=[(item["name"], source_path("synthetic", item)) for item in files["synthetic"]],
+            biology_files=[(item["name"], source_path("biologist", item)) for item in files["biologist"]],
+            corrections=notes,
+        )
+        section_prompts.write_section_prompts(prompt_dir, prompts)
+
     return sections, notes, selection
 
 @app.post("/api/draft")
 def preview_draft():
-    sections, _, _ = build_draft(request.get_json())
-    return jsonify(sections=sections)
+    batch_id = uuid.uuid4().hex
+    with FILE_LOCK:
+        directory = cache_folder() / "prompts" / batch_id
+        sections, _, _ = build_draft(request.get_json(), prompt_dir=directory)
+    prompt_files = {
+        section: {"name": filename, "url": url_for("download_section_prompt", batch_id=batch_id, section=section)}
+        for section, filename in section_prompts.PROMPT_FILENAMES.items()
+    }
+    return jsonify(sections=sections, prompt_files=prompt_files)
+
+@app.get("/api/prompts/<batch_id>/<section>")
+def download_section_prompt(batch_id, section):
+    filename = section_prompts.PROMPT_FILENAMES.get(section)
+    if filename is None or not ID_PATTERN.fullmatch(batch_id):
+        return jsonify(error="Промпт не найден."), 404
+
+    with FILE_LOCK:
+        path = cache_folder() / "prompts" / batch_id / filename
+        if not path.is_file():
+            return jsonify(error="Промпт не найден."), 404
+        output = BytesIO(path.read_bytes())
+    return send_file(output, mimetype="text/plain", as_attachment=True, download_name=filename, max_age=0)
 
 @app.post("/api/download")
 def download():

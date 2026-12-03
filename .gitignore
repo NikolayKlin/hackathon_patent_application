@@ -12,6 +12,9 @@ dist/
 *.sqlite3
 *.db
 
+# Uploaded patent materials and generated files
+/src/web/uploads/
+
 # IDE / editors
 .idea/
 .vscode/
