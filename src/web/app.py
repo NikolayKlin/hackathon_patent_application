@@ -7,6 +7,7 @@ import secrets
 import shutil
 import sys
 import uuid
+import subprocess
 from dataclasses import asdict
 from decimal import Decimal
 from io import BytesIO
@@ -371,6 +372,36 @@ def index():
 def get_files():
     return jsonify(files=all_files())
 
+def generate_pharma_text():
+    prompt = "напиши текст на английском 70 слов про применение ИИ в фармацевтике"
+
+    try:
+        result = subprocess.run(
+            [
+                "docker", "exec", "ollama-ollama-1",
+                "ollama", "run", "qwen-distill-2b", prompt,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+            check=True,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Модель не успела ответить за 5 минут.") from error
+    except subprocess.CalledProcessError as error:
+        app.logger.error("Ошибка Ollama: %s", error.stderr.strip())
+        raise ValueError("Не удалось получить ответ модели. Подробности в терминале Flask.") from error
+    except OSError as error:
+        raise ValueError(f"Не удалось запустить docker: {error}") from error
+
+    text = clean_document_text(result.stdout).strip()
+    if not text:
+        raise ValueError("Модель вернула пустой ответ.")
+
+    return text
+
 @app.post("/api/upload/<kind>")
 def upload(kind):
     if kind not in FILE_GROUPS:
@@ -682,10 +713,20 @@ def download():
             paragraph.add_run(CORRECTION_NAMES[key]).bold = True
             document.add_paragraph(text)
 
+    model_text = generate_pharma_text()
+    document.add_paragraph(model_text)
+
     output = BytesIO()
     document.save(output)
-    output.seek(0)
 
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(
+            text=model_text,
+            docx=base64.b64encode(output.getvalue()).decode("ascii"),
+        )
+
+    output.seek(0)
+    
     return send_file(
         output,
         mimetype=DOCX_MIME,

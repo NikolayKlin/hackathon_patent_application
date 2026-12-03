@@ -383,34 +383,40 @@ correctionText.addEventListener("input", () => {
 /* Этап 4. Просмотр и скачивание DOCX */
 
 async function openDocument() {
-    setStatus("Подготовка документа…");
-
-    const response = await postJSON("/api/download", collectData());
-    state.documentBlob = await response.blob();
-
     const viewer = byId("ready-preview");
-    viewer.replaceChildren(
-        makeElement("p", "viewer-message", "Открываем документ…")
-    );
+    state.documentBlob = null;
 
     showStage(4);
     setStatus();
+    viewer.replaceChildren(
+        makeElement("p", "viewer-message", "Модель готовит ответ…")
+    );
 
     try {
-        if (typeof window.docx?.renderAsync !== "function") {
-            throw new Error("Не загружена библиотека просмотра DOCX.");
-        }
+        const response = await checkedFetch("/api/download", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Accept": "application/json"
+            },
+            body: JSON.stringify(collectData())
+        });
 
-        const page = document.createElement("div");
-        viewer.replaceChildren(page);
-        await window.docx.renderAsync(state.documentBlob, page);
+        const { text, docx } = await response.json();
+        const bytes = Uint8Array.from(atob(docx), char => char.charCodeAt(0));
+
+        state.documentBlob = new Blob([bytes], {
+            type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        });
+
+        const paragraph = makeElement("p", "viewer-message", text);
+        paragraph.style.whiteSpace = "pre-wrap";
+        viewer.replaceChildren(paragraph);
     } catch (error) {
-        console.error(error);
-        viewer.replaceChildren(makeElement(
-            "p",
-            "viewer-message",
-            "Не удалось показать документ. Его можно скачать кнопкой слева."
-        ));
+        viewer.replaceChildren(
+            makeElement("p", "viewer-message", error.message)
+        );
+        throw error;
     }
 }
 
