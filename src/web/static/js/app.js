@@ -6,13 +6,8 @@ const state = {
     stage: 1,
     busy: false,
     files: JSON.parse(byId("initial-files").textContent),
-
-    componentIds: new Set(),
-    formulas: [],
-    skippedFormulas: [],
-    firstCard: 0,
+    formula: null,
     selection: null,
-
     sections: {},
     corrections: {},
     documentBlob: null
@@ -20,16 +15,17 @@ const state = {
 
 const sectionNames = JSON.parse(byId("section-names").textContent);
 const sectionOrder = ["summary", "description", "examples", "claims"];
-const visibleCards = 3;
 
 const nextButton = byId("next-button");
 const backButton = byId("back-button");
 const workspace = byId("workspace");
+
+const breadthSelect = byId("markush-breadth");
 const sectionSelect = byId("correction-section");
 const correctionText = byId("correction-text");
 
 const stages = [...document.querySelectorAll("[data-stage]")];
-const steps = [...document.querySelectorAll("[data-step]")];
+const progressSteps = [...document.querySelectorAll("[data-step]")];
 const uploadBoxes = [...document.querySelectorAll(".upload-box")];
 const thresholdInputs = [...document.querySelectorAll("[data-threshold]")];
 
@@ -38,14 +34,14 @@ function setStatus(text = "") {
 }
 
 function makeElement(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
 }
 
 async function checkedFetch(path, options = {}) {
-    // Не переносим логин/пароль из адресной строки в URL запроса.
+    // Не включаем логин/пароль из адресной строки в URL запроса.
     const url = new URL(path, window.location.origin);
     const response = await fetch(url, options);
 
@@ -53,10 +49,10 @@ async function checkedFetch(path, options = {}) {
         let message = `Ошибка запроса (${response.status}).`;
 
         try {
-            const body = await response.json();
-            if (body.error) message = body.error;
+            const data = await response.json();
+            if (data.error) message = data.error;
         } catch {
-            // Сервер или прокси мог вернуть HTML вместо JSON.
+            // Сервер мог вернуть HTML-страницу ошибки.
         }
 
         throw new Error(message);
@@ -101,7 +97,7 @@ function showStage(number) {
         stage.hidden = Number(stage.dataset.stage) !== number;
     }
 
-    for (const step of steps) {
+    for (const step of progressSteps) {
         const index = Number(step.dataset.step);
         step.classList.toggle("is-active", index <= number);
 
@@ -127,7 +123,11 @@ function renderFiles() {
         list.replaceChildren();
 
         if (!files.length) {
-            list.append(makeElement("li", "muted", "Файлы пока не выбраны"));
+            list.append(makeElement(
+                "li",
+                "muted",
+                kind === "structures" ? "Файл пока не выбран" : "Файлы пока не выбраны"
+            ));
         }
 
         for (const file of files) {
@@ -146,14 +146,12 @@ function renderFiles() {
                 );
 
                 state.files[kind] = (await response.json()).files;
-                state.componentIds.delete(file.id);
 
-                if (state.selection?.file_id === file.id) {
-                    state.selection = null;
+                if (kind === "structures") {
+                    clearFormula();
                 }
 
                 renderFiles();
-                renderComponents();
             }));
 
             row.append(name, remove);
@@ -164,6 +162,7 @@ function renderFiles() {
 
 for (const box of uploadBoxes) {
     const kind = box.dataset.kind;
+    const limit = Number(box.dataset.limit);
     const input = box.querySelector('input[type="file"]');
 
     input.addEventListener("change", () => {
@@ -173,8 +172,12 @@ for (const box of uploadBoxes) {
         if (!files.length) return;
 
         runAction(async () => {
-            if (state.files[kind].length + files.length > 5) {
-                throw new Error("В одном окне можно загрузить до 5 файлов.");
+            if (state.files[kind].length + files.length > limit) {
+                throw new Error(
+                    kind === "structures"
+                        ? "Можно загрузить только один SDF. Сначала удалите предыдущий файл."
+                        : `В этом окне можно загрузить не более ${limit} файлов.`
+                );
             }
 
             const body = new FormData();
@@ -182,7 +185,7 @@ for (const box of uploadBoxes) {
 
             setStatus(
                 kind === "structures"
-                    ? "Чтение SDF и построение формул…"
+                    ? "Чтение SDF и построение формулы Маркуша…"
                     : "Загрузка файлов…"
             );
 
@@ -193,8 +196,11 @@ for (const box of uploadBoxes) {
 
             state.files[kind] = (await response.json()).files;
 
+            if (kind === "structures") {
+                clearFormula();
+            }
+
             renderFiles();
-            renderComponents();
             setStatus();
         });
     });
@@ -221,7 +227,9 @@ function validateThresholds() {
             }
 
             if (number <= previous) {
-                throw new Error(`${title}. Пороги должны возрастать слева направо.`);
+                throw new Error(
+                    `${title}. Пороги должны возрастать слева направо.`
+                );
             }
 
             previous = number;
@@ -229,190 +237,92 @@ function validateThresholds() {
     }
 }
 
-/* Этап 2. Динамическая карусель */
+/* Этап 2. Одна формула, выбор широты */
 
-function findSelectedFormula() {
-    if (!state.selection) return null;
-    return state.formulas.find(item => item.id === state.selection.file_id) || null;
+function clearFormula() {
+    state.formula = null;
+    state.selection = null;
+
+    breadthSelect.replaceChildren();
+    breadthSelect.disabled = true;
+    byId("breadth-field").hidden = true;
+
+    byId("formula-panel").hidden = true;
+    byId("formula-image").removeAttribute("src");
+
+    byId("markush-message").textContent = "";
+    byId("markush-message").hidden = true;
 }
 
-async function loadFormulas() {
+async function loadFormula() {
     const response = await checkedFetch("/api/backend/markush");
     const data = await response.json();
+    const previous = state.selection;
 
-    state.formulas = data.formulas;
-    state.skippedFormulas = data.skipped;
+    clearFormula();
 
-    const selected = findSelectedFormula();
-    if (!selected?.breadths.some(
-        entry => entry.id === state.selection?.breadth && entry.selectable
-    )) {
-        state.selection = null;
-    }
-
-    const lastStart = Math.max(0, state.formulas.length - visibleCards);
-    state.firstCard = Math.min(state.firstCard, lastStart);
-
-    renderCarousel();
-}
-
-function selectFormula(formula) {
-    const firstAllowed = formula.breadths.find(item => item.selectable);
-    if (!firstAllowed) return;
-
-    if (state.selection?.file_id !== formula.id) {
-        state.selection = {
-            file_id: formula.id,
-            breadth: firstAllowed.id
-        };
-    }
-
-    renderCarousel();
-    byId("markush-cards")
-        .querySelector('[aria-pressed="true"]')
-        ?.focus();
-}
-
-function renderBreadths() {
-    const field = byId("markush-breadth-field");
-    const select = byId("markush-breadth");
-    const selected = findSelectedFormula();
-
-    field.hidden = !selected;
-    select.replaceChildren();
-
-    if (!selected) return;
-
-    for (const entry of selected.breadths) {
-        const option = document.createElement("option");
-        option.value = entry.id;
-        option.textContent = `${entry.label} — ${entry.covered}/${entry.total}`;
-        option.disabled = !entry.selectable;
-        select.append(option);
-    }
-
-    select.value = state.selection.breadth;
-}
-
-function renderCarousel() {
-    const container = byId("markush-cards");
-    const range = byId("markush-range");
     const message = byId("markush-message");
+    message.textContent = data.message || "";
+    message.hidden = !data.message;
 
-    const total = state.formulas.length;
-    const start = state.firstCard;
-    const end = Math.min(start + visibleCards, total);
+    if (!data.formula) return;
 
-    container.replaceChildren();
-    container.hidden = total === 0;
+    const formula = data.formula;
+    state.formula = formula;
 
-    range.textContent = total ? `${start + 1}–${end} из ${total}` : "0 формул";
-    byId("markush-prev").disabled = start === 0;
-    byId("markush-next").disabled = end >= total;
+    const image = byId("formula-image");
+    image.src = new URL(formula.image_url, window.location.origin).href;
+    image.alt = `Схема формулы Маркуша для файла ${formula.name}`;
 
-    for (const formula of state.formulas.slice(start, end)) {
-        const selectable = formula.breadths.some(entry => entry.selectable);
+    byId("formula-panel").hidden = false;
+    byId("breadth-field").hidden = false;
 
-        const card = makeElement("button", "markush-card");
-        card.type = "button";
-        card.disabled = !selectable;
-        card.setAttribute(
-            "aria-pressed",
-            String(state.selection?.file_id === formula.id)
-        );
-        card.setAttribute("aria-label", `Формула Маркуша: ${formula.name}`);
+    for (const breadth of formula.breadths) {
+        const option = document.createElement("option");
+        option.value = breadth.id;
 
-        const image = document.createElement("img");
-        image.className = "formula-image";
-        image.src = new URL(formula.image_url, window.location.origin).href;
-        image.alt = "";
-
-        const caption = makeElement(
-            "span",
-            "formula-caption",
-            selectable ? formula.name : `${formula.name} — неполное покрытие`
-        );
-
-        caption.title = formula.name;
-
-        const check = makeElement("span", "checkmark", "✓");
-        check.setAttribute("aria-hidden", "true");
-
-        card.append(image, caption, check);
-        card.addEventListener("click", () => selectFormula(formula));
-        container.append(card);
+        // Только слово: «Узкая», «Средняя» или «Широкая».
+        option.textContent = breadth.label;
+        option.disabled = !breadth.selectable;
+        breadthSelect.append(option);
     }
 
-    const messages = [];
+    const available = formula.breadths.filter(item => item.selectable);
+    breadthSelect.disabled = !available.length;
 
-    if (!total) {
-        messages.push(
-            state.files.structures.length
-                ? "Backend не построил ни одной общей формулы."
-                : "Чтобы получить формулы, загрузите SDF на первом этапе."
-        );
-    }
-
-    for (const item of state.skippedFormulas) {
-        messages.push(`${item.name}: ${item.reason}`);
-    }
-
-    message.textContent = messages.join("\n");
-    message.hidden = !messages.length;
-
-    renderBreadths();
-}
-
-byId("markush-prev").addEventListener("click", () => {
-    state.firstCard = Math.max(0, state.firstCard - 1);
-    renderCarousel();
-});
-
-byId("markush-next").addEventListener("click", () => {
-    const lastStart = Math.max(0, state.formulas.length - visibleCards);
-    state.firstCard = Math.min(lastStart, state.firstCard + 1);
-    renderCarousel();
-});
-
-byId("markush-breadth").addEventListener("change", (event) => {
-    const selected = findSelectedFormula();
-    if (!selected) return;
-
-    const breadth = selected.breadths.find(item => item.id === event.target.value);
-    if (breadth?.selectable) {
-        state.selection.breadth = breadth.id;
-    }
-});
-
-function renderComponents() {
-    const container = byId("components-list");
-    container.replaceChildren();
-
-    if (!state.files.structures.length) {
-        container.append(makeElement(
-            "p", "muted", "Загрузите структуры .sdf на первом этапе."
-        ));
+    if (!available.length) {
+        breadthSelect.selectedIndex = -1;
         return;
     }
 
-    for (const file of state.files.structures) {
-        const label = makeElement("label", "component-option");
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = state.componentIds.has(file.id);
+    const restored = available.find(
+        item => previous?.file_id === formula.file_id && previous.breadth === item.id
+    );
 
-        checkbox.addEventListener("change", () => {
-            if (checkbox.checked) {
-                state.componentIds.add(file.id);
-            } else {
-                state.componentIds.delete(file.id);
-            }
-        });
+    const selected = restored || available[0];
 
-        label.append(checkbox, makeElement("span", "", file.name));
-        container.append(label);
-    }
+    breadthSelect.value = selected.id;
+    state.selection = {
+        file_id: formula.file_id,
+        breadth: selected.id
+    };
 }
+
+breadthSelect.addEventListener("change", () => {
+    const formula = state.formula;
+    if (!formula) return;
+
+    const selected = formula.breadths.find(
+        item => item.id === breadthSelect.value && item.selectable
+    );
+
+    if (selected) {
+        state.selection = {
+            file_id: formula.file_id,
+            breadth: selected.id
+        };
+    }
+});
 
 /* Данные для черновика и DOCX */
 
@@ -425,33 +335,32 @@ function collectData() {
 
     return {
         thresholds,
-        component_ids: [...state.componentIds],
         markush_selection: state.selection ? { ...state.selection } : null,
         corrections: { ...state.corrections }
     };
 }
 
-/* Этап 3. Текст правок хранится отдельно для каждого раздела */
+/* Этап 3. Правки для отдельных разделов */
 
 function renderDraft() {
-    const selected = sectionSelect.value;
-    const keys = selected === "all" ? sectionOrder : [selected];
+    const key = sectionSelect.value;
+    const keys = key === "all" ? sectionOrder : [key];
     const preview = byId("draft-preview");
 
     preview.replaceChildren();
 
-    for (const key of keys) {
+    for (const section of keys) {
         const block = makeElement("section", "draft-block");
-        block.append(makeElement("h3", "", sectionNames[key]));
+        block.append(makeElement("h3", "", sectionNames[section]));
 
-        for (const paragraph of state.sections[key] || []) {
+        for (const paragraph of state.sections[section] || []) {
             block.append(makeElement("p", "", paragraph));
         }
 
         preview.append(block);
     }
 
-    correctionText.value = state.corrections[selected] || "";
+    correctionText.value = state.corrections[key] || "";
 }
 
 sectionSelect.addEventListener("change", renderDraft);
@@ -460,7 +369,7 @@ correctionText.addEventListener("input", () => {
     state.corrections[sectionSelect.value] = correctionText.value;
 });
 
-/* Этап 4. Показываем и скачиваем один и тот же DOCX */
+/* Этап 4. Предпросмотр и скачивание */
 
 async function openDocument() {
     setStatus("Подготовка документа…");

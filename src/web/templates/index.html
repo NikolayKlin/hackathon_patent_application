@@ -4,11 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Патентный ассистент</title>
+
     <link rel="stylesheet"
           href="{{ url_for('static', filename='css/style.css') }}">
 </head>
+
 <body>
 <div class="app-shell">
+
     <aside class="sidebar">
         <div class="brand">Патентный ассистент</div>
 
@@ -16,7 +19,7 @@
             <ol class="progress">
                 {% for title in [
                     "Загрузка файлов",
-                    "Выбор компонентов",
+                    "Выбор широты формулы Маркуша",
                     "Правка заявки",
                     "Заявка готова"
                 ] %}
@@ -38,18 +41,26 @@
 
     <main id="workspace" class="workspace">
 
-        <!-- Этап 1 -->
-        <section class="stage upload-stage" data-stage="1"
+        <!-- Этап 1: загрузка файлов и пороги -->
+        <section class="stage upload-stage"
+                 data-stage="1"
                  aria-label="Загрузка файлов">
+
             <div class="upload-grid">
                 {% for kind, group in file_groups.items() %}
-                    <section class="box upload-box" data-kind="{{ kind }}">
+                    <section class="box upload-box"
+                             data-kind="{{ kind }}"
+                             data-limit="{{ group.limit }}">
+
                         <h2 class="small-heading">{{ group.title }}</h2>
 
                         <label class="file-picker">
-                            <span>Выбрать файлы</span>
+                            <span>
+                                {{ "Выбрать файл" if group.limit == 1 else "Выбрать файлы" }}
+                            </span>
+
                             <input type="file"
-                                   multiple
+                                   {% if group.limit > 1 %}multiple{% endif %}
                                    accept="{{ group.extensions | join(',') }}"
                                    aria-label="{{ group.title }}">
                         </label>
@@ -67,8 +78,12 @@
                         <div class="threshold-expression">
                             {% for default in defaults %}
                                 {% set letter = ["a", "b", "c"][loop.index0] %}
+
                                 <label class="threshold-term">
-                                    <span>{{ ["0 < A ≤", "< B ≤", "< C ≤"][loop.index0] }}</span>
+                                    <span>
+                                        {{ ["0 < A ≤", "< B ≤", "< C ≤"][loop.index0] }}
+                                    </span>
+
                                     <span class="number-field">
                                         <input type="text"
                                                inputmode="decimal"
@@ -77,10 +92,12 @@
                                                placeholder="{{ default }}"
                                                data-threshold="{{ group }}_{{ letter }}"
                                                aria-label="{{ title }}, верхний порог {{ letter | upper }}">
+
                                         <span>нМ</span>
                                     </span>
                                 </label>
                             {% endfor %}
+
                             <span>&lt; D</span>
                         </div>
                     </section>
@@ -88,63 +105,40 @@
             </div>
         </section>
 
-        <!-- Этап 2 -->
-<section class="stage selection-stage"
-         data-stage="2"
-         aria-label="Выбор компонентов"
-         hidden>
+        <!-- Этап 2: единственная схема и выбор одной из трёх широт -->
+        <section class="stage ready-stage"
+                 data-stage="2"
+                 aria-labelledby="breadth-title"
+                 hidden>
 
-    <section class="box markush-panel">
-        <header class="panel-header">
-            <h1>Выбор формулы Маркуша</h1>
+            <h1 id="breadth-title">Выбор широты формулы Маркуша</h1>
 
-            <div class="carousel-controls">
-                <button id="markush-prev"
-                        class="arrow"
-                        type="button"
-                        aria-label="Предыдущие карточки"
-                        aria-controls="markush-cards"
-                        disabled>‹</button>
+            <label id="breadth-field" class="section-picker" hidden>
+                <select id="markush-breadth"
+                        aria-labelledby="breadth-title"></select>
+            </label>
 
-                <span id="markush-range" aria-live="polite">0 формул</span>
+            <p id="markush-message" class="muted" role="status" hidden></p>
 
-                <button id="markush-next"
-                        class="arrow"
-                        type="button"
-                        aria-label="Следующие карточки"
-                        aria-controls="markush-cards"
-                        disabled>›</button>
+            <div id="formula-panel"
+                 class="box draft-preview"
+                 hidden>
+                <img id="formula-image"
+                     alt="Схема формулы Маркуша из загруженного SDF"
+                     style="display:block; width:100%; height:100%; object-fit:contain;">
             </div>
-        </header>
+        </section>
 
-        <!-- Здесь больше нет Jinja-цикла range(1, 21).
-             Карточки создаёт app.js из ответа Flask. -->
-        <div id="markush-cards"
-             class="markush-cards"
-             role="group"
-             aria-label="Доступные формулы Маркуша"
-             hidden></div>
+        <!-- Этап 3: просмотр раздела и ввод правок -->
+        <section class="stage correction-stage"
+                 data-stage="3"
+                 aria-label="Правка заявки"
+                 hidden>
 
-        <p id="markush-message" class="muted" hidden></p>
-
-        <label id="markush-breadth-field" class="breadth-field" hidden>
-            <span>Широта выбранной формулы</span>
-            <select id="markush-breadth"></select>
-        </label>
-    </section>
-
-    <section class="box parameters-panel">
-        <h2>Другие параметры</h2>
-        <div id="components-list" class="component-list"></div>
-    </section>
-</section>
-
-        <!-- Этап 3 -->
-        <section class="stage correction-stage" data-stage="3"
-                 aria-label="Правка заявки" hidden>
             <label class="section-picker">
-                <select id="correction-section">
+                <select id="correction-section" aria-label="Раздел для правки">
                     <option value="all" selected>Правка всей заявки</option>
+
                     {% for key, title in section_names.items() %}
                         <option value="{{ key }}">Правка {{ title }}</option>
                     {% endfor %}
@@ -163,12 +157,18 @@
             </div>
         </section>
 
-        <!-- Этап 4 -->
-        <section class="stage ready-stage" data-stage="4"
-                 aria-labelledby="ready-title" hidden>
+        <!-- Этап 4: просмотр итогового файла -->
+        <section class="stage ready-stage"
+                 data-stage="4"
+                 aria-labelledby="ready-title"
+                 hidden>
+
             <h1 id="ready-title">Заявка готова</h1>
-            <div id="ready-preview" class="box document-viewer"
-                 role="region" aria-label="Просмотр файла заявки"
+
+            <div id="ready-preview"
+                 class="box document-viewer"
+                 role="region"
+                 aria-label="Просмотр файла заявки"
                  tabindex="0"></div>
         </section>
 

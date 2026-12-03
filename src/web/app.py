@@ -22,7 +22,6 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils.exceptions import InvalidFileException
 
-# src/web/app.py → src
 BASE_DIR = Path(__file__).resolve().parent
 SRC_DIR = BASE_DIR.parent
 
@@ -39,7 +38,6 @@ app.config.update(
 )
 
 UPLOAD_ROOT = BASE_DIR / "uploads"
-MAX_FILES = 5
 FILE_LOCK = RLock()
 ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
@@ -48,22 +46,27 @@ DOCX_MIME = (
     "wordprocessingml.document"
 )
 
+# Лимиты используются и сервером, и шаблоном, и JavaScript.
 FILE_GROUPS = {
     "structures": {
         "title": "Загрузка структур .sdf",
         "extensions": [".sdf"],
+        "limit": 1,
     },
     "activity": {
         "title": "Загрузка таблиц активности .xlsx / .csv",
         "extensions": [".xlsx", ".csv"],
+        "limit": 5,
     },
     "synthetic": {
         "title": "Загрузка записок синтетика .doc / .docx",
         "extensions": [".doc", ".docx"],
+        "limit": 5,
     },
     "biologist": {
         "title": "Загрузка записок биолога .doc / .docx",
         "extensions": [".doc", ".docx"],
+        "limit": 5,
     },
 }
 
@@ -84,13 +87,13 @@ SECTION_NAMES = {
 CORRECTION_NAMES = {"all": "Вся заявка", **SECTION_NAMES}
 
 def get_secret_key():
-    configured_key = os.environ.get("FLASK_SECRET_KEY")
-    if configured_key:
-        return configured_key
+    configured = os.environ.get("FLASK_SECRET_KEY")
+    if configured:
+        return configured
 
-    folder = Path(app.instance_path)
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "secret.key"
+    directory = Path(app.instance_path)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "secret.key"
 
     try:
         with path.open("xb") as file:
@@ -103,35 +106,38 @@ def get_secret_key():
 app.secret_key = get_secret_key()
 
 # ----------------------------------------------------------------------
-# Сессия, файлы и кэш
+# Файлы текущей сессии
 # ----------------------------------------------------------------------
 
 def session_folder():
     session_id = session.get("upload_session")
+
     if not isinstance(session_id, str) or not ID_PATTERN.fullmatch(session_id):
         session_id = uuid.uuid4().hex
         session["upload_session"] = session_id
+
     return UPLOAD_ROOT / session_id
 
 def cache_folder():
+    # Совместимо с кэшем предыдущей версии приложения.
     return session_folder() / "_backend_v2"
 
 def list_files(kind):
-    folder = session_folder() / kind
-    if not folder.is_dir():
+    directory = session_folder() / kind
+    if not directory.is_dir():
         return []
 
-    items = []
-    for path in sorted(folder.iterdir(), key=lambda p: p.stat().st_mtime_ns):
+    result = []
+    for path in sorted(directory.iterdir(), key=lambda p: p.stat().st_mtime_ns):
         file_id, separator, name = path.name.partition("__")
         if separator and ID_PATTERN.fullmatch(file_id) and path.is_file():
-            items.append({
+            result.append({
                 "id": file_id,
                 "name": name,
                 "size": path.stat().st_size,
             })
 
-    return items
+    return result
 
 def all_files():
     with FILE_LOCK:
@@ -149,18 +155,23 @@ def safe_display_name(filename):
 def source_path(kind, item):
     return session_folder() / kind / f"{item['id']}__{item['name']}"
 
+def limit_error(kind):
+    if kind == "structures":
+        return "Можно загрузить только один SDF. Чтобы заменить его, удалите предыдущий файл."
+    return "В этом окне можно загрузить не более 5 файлов."
+
 # ----------------------------------------------------------------------
-# Вызов существующего backend
+# Чтение SDF и таблиц
 # ----------------------------------------------------------------------
 
 def read_activity_table(path, work_dir):
-    """XLSX читается непосредственно matcher.py; CSV — через временный XLSX."""
     if path.suffix.lower() == ".xlsx":
         return matcher.parse_excel(path)
 
     if path.suffix.lower() != ".csv":
         raise ValueError("Ожидался файл XLSX или CSV.")
 
+    # CSV временно преобразуется в XLSX, чтобы использовать тот же matcher.
     with path.open("r", encoding="utf-8-sig", newline="") as source:
         sample = source.read(8192)
         if not sample.strip():
@@ -186,7 +197,6 @@ def read_activity_table(path, work_dir):
                     cells = []
                     for value in row:
                         cell = WriteOnlyCell(sheet, value=value)
-                        # Содержимое CSV читаем как данные, не как формулы Excel.
                         cell.data_type = "s"
                         cells.append(cell)
                     sheet.append(cells)
@@ -198,11 +208,7 @@ def read_activity_table(path, work_dir):
             return matcher.parse_excel(excel_path)
 
 def process_backend_file(kind, path):
-    """
-    structures → parsers.parse_sdf() и markush.build_options()
-    activity   → matcher.parse_excel() или адаптер CSV
-    Word       → только хранение, т.к. в данном backend нет Word-парсера
-    """
+    # В присланном backend нет парсеров Word.
     if kind not in {"structures", "activity"}:
         return None
 
@@ -219,8 +225,7 @@ def process_backend_file(kind, path):
         if kind == "structures":
             records = parsers.parse_sdf(path, png_dir=directory / "png")
 
-            # Внутри build_options вызываются markush_split, markush_verify
-            # и, если схема построена, markush_draw.
+            # Внутри запускаются markush_split, markush_verify и markush_draw.
             options = markush.build_options(path)
             options["source"]["file"] = original_name
 
@@ -246,13 +251,7 @@ def process_backend_file(kind, path):
         temporary.replace(result_path)
         return result
 
-    except (
-        ValueError,
-        RuntimeError,
-        BadZipFile,
-        InvalidFileException,
-        csv.Error,
-    ) as error:
+    except (ValueError, RuntimeError, BadZipFile, InvalidFileException, csv.Error) as error:
         shutil.rmtree(directory, ignore_errors=True)
         raise ValueError(f"{original_name}: {error}") from error
 
@@ -263,100 +262,78 @@ def processed_files(kind):
             for item in list_files(kind)
         ]
 
-def find_structure(file_id):
-    if not isinstance(file_id, str) or not ID_PATTERN.fullmatch(file_id):
-        raise ValueError("Некорректный идентификатор SDF.")
-
+def current_structure():
+    """Ноль или один SDF. Старые сессии не очищаем автоматически."""
     with FILE_LOCK:
-        for item in list_files("structures"):
-            if item["id"] == file_id:
-                return process_backend_file("structures", source_path("structures", item))
+        items = list_files("structures")
 
-    raise ValueError("Исходный SDF не найден. Возможно, файл был удалён.")
+        if len(items) > 1:
+            raise ValueError(
+                "В этой сессии остались несколько SDF. "
+                "На первом этапе удалите лишние файлы и оставьте один."
+            )
 
-def build_formula_list():
-    """
-    Одна карточка на каждую реально построенную схему.
-    Источники с formula=None возвращаются отдельно, не увеличивая N.
-    """
-    formulas = []
-    skipped = []
+        if not items:
+            return None
 
-    for source in processed_files("structures"):
-        options = source["options"]
-        total = options["source"]["record_count"]
+        return process_backend_file("structures", source_path("structures", items[0]))
 
-        if options["formula"] is None:
-            issues = options["breadths"]["narrow"]["coverage"]["missing"]
-            skipped.append({
-                "name": source["name"],
-                "reason": (
-                    issues[0]["reason"]
-                    if issues
-                    else "Общая формула не построена."
-                ),
-            })
-            continue
+def structure_by_id(file_id):
+    source = current_structure()
 
-        breadths = []
-        for key, entry in options["breadths"].items():
-            coverage = entry["coverage"]
-            covered_count = len(coverage["covered"])
+    if source is None or source["id"] != file_id:
+        raise ValueError("SDF был удалён или заменён. Вернитесь на первый этап.")
 
-            breadths.append({
-                "id": key,
-                "label": entry["label"],
-                "description": entry["description"],
-                "covered": covered_count,
-                "total": total,
-                "selectable": covered_count > 0 and not coverage["missing"],
-            })
+    return source
 
-        formulas.append({
-            "id": source["id"],
-            "name": source["name"],
-            "record_count": total,
-            "image_url": f"/api/backend/markush/{source['id']}/image",
-            "breadths": breadths,
+def formula_state():
+    source = current_structure()
+
+    if source is None:
+        return {
+            "formula": None,
+            "message": "Чтобы выбрать широту формулы, загрузите SDF на первом этапе.",
+        }
+
+    options = source["options"]
+
+    if options["formula"] is None:
+        missing = options["breadths"]["narrow"]["coverage"]["missing"]
+        reason = missing[0]["reason"] if missing else "Общий каркас не найден."
+        return {
+            "formula": None,
+            "message": f"Для файла «{source['name']}» схема не построена. {reason}",
+        }
+
+    breadths = []
+    for key in ("narrow", "medium", "wide"):
+        entry = options["breadths"][key]
+        coverage = entry["coverage"]
+        breadths.append({
+            "id": key,
+            "label": entry["label"],
+            "selectable": bool(coverage["covered"]) and not coverage["missing"],
         })
 
-    return {"formulas": formulas, "skipped": skipped}
+    return {
+        "formula": {
+            "file_id": source["id"],
+            "name": source["name"],
+            "image_url": f"/api/backend/markush/{source['id']}/image",
+            "breadths": breadths,
+        },
+        "message": (
+            ""
+            if any(item["selectable"] for item in breadths)
+            else "Схема построена, но ни одна широта не покрывает все записи SDF."
+        ),
+    }
 
-def read_markush_selection(data):
-    """
-    Браузер передаёт не номер карточки, а:
-    {"file_id": "...", "breadth": "narrow" | "medium" | "wide"}.
-    """
-    choice = data.get("markush_selection")
-    if choice is None:
-        return None
-
-    if not isinstance(choice, dict):
-        raise ValueError("Некорректный выбор формулы Маркуша.")
-
-    breadth = choice.get("breadth")
-    if not isinstance(breadth, str) or breadth not in markush.BREADTHS:
-        raise ValueError("Неизвестная широта формулы Маркуша.")
-
-    source = find_structure(choice.get("file_id"))
-
-    # Окончательная проверка выполняется backend, а не браузером.
-    return markush.select_markush(source["options"], breadth)
-
-def build_backend_registry():
-    sources = processed_files("structures")
+def build_registry(source):
     tables = processed_files("activity")
-
-    sdf_records = []
-    for source in sources:
-        for record in source["records"]:
-            sdf_records.append({
-                **record,
-                "source_file_id": source["id"],
-                "source_sdf": source["name"],
-            })
-
+    sdf_records = source["records"] if source else []
     excel_records = []
+
     for table in tables:
         for row in table["rows"]:
             excel_records.append(matcher.ExcelActivity(
@@ -368,22 +345,15 @@ def build_backend_registry():
                 }
             ))
 
-    if sources and tables:
+    if source and tables:
         registry, report = matcher.match_records(sdf_records, excel_records)
     else:
-        registry = sdf_records
-        report = None
+        registry, report = sdf_records, None
 
-    return {
-        "registry": registry,
-        "report": report,
-        "structure_count": len(sources),
-        "table_count": len(tables),
-        "activity_rows": len(excel_records),
-    }
+    return registry, report, len(tables), len(excel_records)
 
 # ----------------------------------------------------------------------
-# Загрузка, удаление и сброс
+# Страница и загрузки
 # ----------------------------------------------------------------------
 
 @app.get("/")
@@ -406,39 +376,40 @@ def upload(kind):
     if kind not in FILE_GROUPS:
         return jsonify(error="Неизвестный раздел загрузки."), 404
 
-    incoming = [f for f in request.files.getlist("files") if f.filename]
+    incoming = [file for file in request.files.getlist("files") if file.filename]
     if not incoming:
-        raise ValueError("Выберите хотя бы один файл.")
+        raise ValueError("Выберите файл для загрузки.")
 
-    allowed = FILE_GROUPS[kind]["extensions"]
+    group = FILE_GROUPS[kind]
     prepared = []
 
     for file in incoming:
         name = safe_display_name(file.filename)
-        if Path(name).suffix.lower() not in allowed:
-            raise ValueError(
-                f"Для этого раздела подходят файлы: {', '.join(allowed)}."
-            )
+
+        if Path(name).suffix.lower() not in group["extensions"]:
+            allowed = ", ".join(group["extensions"])
+            raise ValueError(f"Для этого раздела подходят файлы: {allowed}.")
+
         prepared.append((file, name))
 
     with FILE_LOCK:
-        if len(list_files(kind)) + len(prepared) > MAX_FILES:
-            raise ValueError("В одном окне можно загрузить до 5 файлов.")
+        if len(list_files(kind)) + len(prepared) > group["limit"]:
+            raise ValueError(limit_error(kind))
 
-        folder = session_folder() / kind
-        folder.mkdir(parents=True, exist_ok=True)
+        directory = session_folder() / kind
+        directory.mkdir(parents=True, exist_ok=True)
         created = []
 
         try:
             for file, name in prepared:
                 file_id = uuid.uuid4().hex
-                path = folder / f"{file_id}__{name}"
+                path = directory / f"{file_id}__{name}"
                 created.append((file_id, path))
+
                 file.save(path)
                 process_backend_file(kind, path)
 
         except Exception:
-            # Если один файл не прочитан, откатываем только эту загрузку.
             for file_id, path in created:
                 path.unlink(missing_ok=True)
                 shutil.rmtree(cache_folder() / file_id, ignore_errors=True)
@@ -463,54 +434,53 @@ def delete_file(kind, file_id):
 @app.post("/api/reset")
 def reset():
     with FILE_LOCK:
-        folder = session_folder()
-        if folder.exists():
-            shutil.rmtree(folder)
+        directory = session_folder()
+        if directory.exists():
+            shutil.rmtree(directory)
+
     return jsonify(success=True)
 
 # ----------------------------------------------------------------------
-# Формулы Маркуша
+# Единственная формула и три широты
 # ----------------------------------------------------------------------
 
 @app.get("/api/backend/markush")
-def get_formulas():
-    return jsonify(build_formula_list())
+def get_formula():
+    return jsonify(formula_state())
 
 @app.get("/api/backend/markush/<file_id>/image")
 def get_formula_image(file_id):
-    source = find_structure(file_id)
+    source = structure_by_id(file_id)
     formula = source["options"]["formula"]
 
     if formula is None:
         return jsonify(error="Для этого SDF нет схемы."), 404
 
-    image = BytesIO(base64.b64decode(formula["diagram_png_base64"]))
-    return send_file(image, mimetype="image/png", max_age=0)
+    png = base64.b64decode(formula["diagram_png_base64"])
+    return send_file(BytesIO(png), mimetype="image/png", max_age=0)
 
 @app.get("/api/backend/markush/preview")
 def get_formula_preview():
-    datasets = [
-        {
-            "id": source["id"],
-            "name": source["name"],
-            "options": source["options"],
-        }
-        for source in processed_files("structures")
-    ]
-
-    if not datasets:
+    source = current_structure()
+    if source is None:
         return "Сначала загрузите SDF-файл.", 404
+
+    datasets = [{
+        "id": source["id"],
+        "name": source["name"],
+        "options": source["options"],
+    }]
 
     html = markush_preview.render_preview(datasets, breadth="narrow")
     return app.response_class(html, mimetype="text/html")
 
 @app.get("/api/backend/markush/<file_id>/<breadth>")
 def get_formula_definition(file_id, breadth):
-    source = find_structure(file_id)
+    source = structure_by_id(file_id)
     return jsonify(markush.select_markush(source["options"], breadth))
 
 # ----------------------------------------------------------------------
-# Черновик и DOCX
+# Черновик заявки
 # ----------------------------------------------------------------------
 
 def read_thresholds(data):
@@ -521,8 +491,8 @@ def read_thresholds(data):
     result = {}
 
     for group, title in THRESHOLD_GROUPS.items():
-        values = []
         numbers = []
+        values = []
 
         for letter, default in zip("abc", THRESHOLD_DEFAULTS):
             text = str(raw.get(f"{group}_{letter}", "")).strip() or default
@@ -543,70 +513,78 @@ def read_thresholds(data):
 def clean_document_text(text):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", text)
 
+def read_selection(data, source):
+    choice = data.get("markush_selection")
+
+    if choice is None:
+        # Разрешаем черновик без формулы, если её действительно нельзя выбрать.
+        if source and source["options"]["formula"] is not None:
+            available = any(
+                entry["coverage"]["covered"] and not entry["coverage"]["missing"]
+                for entry in source["options"]["breadths"].values()
+            )
+            if available:
+                raise ValueError("На втором этапе выберите широту формулы Маркуша.")
+        return None
+
+    if not isinstance(choice, dict):
+        raise ValueError("Некорректный выбор широты.")
+
+    if source is None or choice.get("file_id") != source["id"]:
+        raise ValueError("SDF изменился. Вернитесь к выбору широты.")
+
+    breadth = choice.get("breadth")
+    if not isinstance(breadth, str) or breadth not in markush.BREADTHS:
+        raise ValueError("Неизвестная широта формулы Маркуша.")
+
+    return markush.select_markush(source["options"], breadth)
+
 def build_draft(data):
     if not isinstance(data, dict):
         raise ValueError("Некорректные данные заявки.")
 
     thresholds = read_thresholds(data)
+    source = current_structure()
+    selection = read_selection(data, source)
+    registry, report, table_count, row_count = build_registry(source)
     files = all_files()
-    selection = read_markush_selection(data)
-    analysis = build_backend_registry()
-
-    selected_ids = data.get("component_ids", [])
-    if not isinstance(selected_ids, list):
-        raise ValueError("Некорректный список компонентов.")
-
-    components = [
-        item["name"]
-        for item in files["structures"]
-        if item["id"] in selected_ids
-    ]
 
     summary = []
+
     if selection:
-        summary.append(
-            f"Формула Маркуша: {selection['source']['file']}. "
-            f"Широта: {selection['breadth']['label']}."
-        )
-        summary.append(
-            f"Покрыто записей: {len(selection['coverage']['covered'])} "
-            f"из {selection['source']['record_count']}."
-        )
+        summary.append(f"Формула Маркуша: {source['name']}.")
+        summary.append(f"Широта: {selection['breadth']['label']}.")
     else:
-        summary.append("Формула Маркуша не выбрана.")
+        summary.append("Формула Маркуша не включена в черновик.")
 
-    summary.append("Выбранные файлы структур: " + (", ".join(components) or "нет") + ".")
-
-    if analysis["structure_count"]:
-        summary.append(
-            f"Файлов SDF: {analysis['structure_count']}. "
-            f"Прочитано записей соединений: {len(analysis['registry'])}."
-        )
+    if source:
+        summary.append(f"Записей соединений в SDF: {len(registry)}.")
 
     description = []
+
     for group, title in THRESHOLD_GROUPS.items():
         a, b, c = thresholds[group]
         description.append(f"{title} (нМ): 0 < A ≤ {a} < B ≤ {b} < C ≤ {c} < D.")
 
-    if analysis["table_count"]:
+    if table_count:
         description.append(
-            f"Таблиц активности: {analysis['table_count']}. "
-            f"Строк соединений: {analysis['activity_rows']}."
+            f"Таблиц активности: {table_count}. Строк соединений: {row_count}."
         )
 
-    report = analysis["report"]
     if report is not None:
         description.append(
             f"Сопоставлено по Compound_No: {report['matched_compounds']}. "
             f"Расхождений: {report['discrepancy_count']}."
         )
+
         for issue in report["discrepancies"]:
             message = issue["message"]
             if issue.get("excel_cell"):
                 message += f" Источник: {issue['excel_cell']}."
             description.append(message)
-    elif analysis["structure_count"] or analysis["table_count"]:
-        description.append("Для сверки необходимы и SDF, и таблица активности.")
+
+    elif source or table_count:
+        description.append("Для сверки нужны и SDF, и таблица активности.")
 
     materials = [
         item["name"]
@@ -667,6 +645,7 @@ def download():
 
     if notes:
         document.add_heading("Правки", level=1)
+
         for key, text in notes.items():
             paragraph = document.add_paragraph()
             paragraph.add_run(CORRECTION_NAMES[key]).bold = True
