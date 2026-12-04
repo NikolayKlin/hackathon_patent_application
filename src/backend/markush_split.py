@@ -1,4 +1,4 @@
-"""Align one common Markush core from molecular graphs."""
+"""Align common Markush cores."""
 
 from collections import defaultdict
 from collections.abc import Iterator
@@ -225,7 +225,7 @@ def core_mappings(compound: Compound, reference: Compound) -> Iterator[dict[int,
 
 
 def _scaffold_labels(core: nx.Graph) -> dict[int, str]:
-    """Read the position numbering in the diagram from the fused 5/6-ring topology."""
+    """Number fused ring positions."""
     cycles = sorted(nx.minimum_cycle_basis(core), key=len)
     if [len(cycle) for cycle in cycles] == [5, 6]:
         five, six = map(set, cycles)

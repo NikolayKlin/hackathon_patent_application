@@ -1,4 +1,4 @@
-"""An offline preview and breadth selector for computed Markush formulas."""
+"""Preview Markush breadths offline."""
 
 import json
 

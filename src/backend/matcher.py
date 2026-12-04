@@ -1,4 +1,4 @@
-"""Read Excel activities, compare them with SDF records, and number the registry."""
+"""Match activity and structure records."""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
-from bisect import bisect_right
+from bisect import bisect_left
 
 if __package__:
     from .parsers import DEFAULT_PNG_DIR, SdfRecord, parse_sdf
@@ -34,6 +34,11 @@ _HEADERS = {
     "mda mb 436 ic50 nm": "mda_ic50_nm",
 }
 _REQUIRED_COLUMNS = set(_HEADERS.values())
+_HEADERS.update(dict.fromkeys((
+    "name", "compound name", "chemical name", "iupac name", "iupac", "substance name",
+    "название", "наименование", "название вещества", "название соединения",
+    "наименование вещества", "наименование соединения",
+), "name"))
 _MISSING_TEXT = {"", "-", "–", "—", "нет данных", "н/д", "n/a"}
 
 
@@ -46,6 +51,7 @@ class ExcelActivity:
     mda_ic50_nm: float | None
     usp1_cell: str
     mda_cell: str
+    name: str | None = None
 
 
 def _header_name(value: object) -> str:
@@ -88,7 +94,7 @@ def _read_number(value: object, cell: str) -> float | None:
 
 
 def parse_excel(path: str | Path, *, sheet: str | None = None) -> list[ExcelActivity]:
-    """Read activity columns in nM from the first matching worksheet or a named sheet."""
+    """Read worksheet activity measurements."""
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         if sheet is not None and sheet not in workbook.sheetnames:
@@ -126,6 +132,8 @@ def parse_excel(path: str | Path, *, sheet: str | None = None) -> list[ExcelActi
                     mda_ic50_nm=mda,
                     usp1_cell=usp1_cell,
                     mda_cell=mda_cell,
+                    name=(str(values[columns["name"]]).strip()
+                          if "name" in columns and values[columns["name"]] is not None else None),
                 ))
             if not records:
                 raise ValueError(f"{worksheet.title}: под заголовками нет соединений")
@@ -138,7 +146,7 @@ def parse_excel(path: str | Path, *, sheet: str | None = None) -> list[ExcelActi
 def renumber_registry(
     registry: Sequence[SdfRecord], *, order: str = "source", assay: str = "usp1"
 ) -> list[SdfRecord]:
-    """Number copies of records by SDF order or by increasing confirmed IC50."""
+    """Renumber registry records."""
     if order == "source":
         ordered = sorted(registry, key=lambda record: record["record_index"])
     elif order == "activity":
@@ -171,7 +179,7 @@ def match_records(
     order: str = "source",
     assay: str = "usp1",
 ) -> tuple[list[SdfRecord], dict]:
-    """Match by Compound_No, keep both measurements, and return a numbered registry and report."""
+    """Match records by Compound_No."""
     pending_excel: dict[int, ExcelActivity] = {}
     for excel in excel_records:
         previous = pending_excel.get(excel.compound_no)
@@ -260,20 +268,15 @@ def match_records(
     return renumber_registry(registry, order=order, assay=assay), report
 
 def categorize(ic50: float, scale: list[float]) -> str:
-    """
-    Границы категорий расставлены так:
-    A: (0.0 , scale[0])
-    B: [scale[0], scale[1])
-    C: [scale[1], scale[2])
-    D: [scale[2], +бесконечность)
-    
-    """
+    """Upper bounds are inclusive."""
     if len(scale) != 3:
         raise ValueError("Пороги задаются 3 числами, задайте ровно 3 числа")
-    if not (0 < scale[0] <= scale[1] <= scale[2]):
+    if not (0 < scale[0] < scale[1] < scale[2]):
         raise ValueError("Пороги должны быть положительными и отсортироваными по возрастанию")
 
-    index = bisect_right(scale, ic50)
+    if ic50 <= 0:
+        raise ValueError("IC50 должно быть положительным")
+    index = bisect_left(scale, ic50)
     return "ABCD"[index]
 
 def main() -> None:

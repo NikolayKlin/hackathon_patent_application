@@ -1,4 +1,4 @@
-"""Build a single Markush formula and export it at the selected breadth."""
+"""Build Markush formulas."""
 
 import argparse
 import base64
@@ -58,7 +58,7 @@ def _schematic(formula: Formula) -> dict:
 
 
 def build_options(sdf_path: str | Path) -> dict:
-    """Build one diagram and validate its three definitions against every SDF record."""
+    """Validate scaffold coverage."""
     path = Path(sdf_path)
     molecules = dict(iter_sdf_molecules(path))
     members, decomposition_issues = {}, {}
@@ -110,7 +110,7 @@ def build_options(sdf_path: str | Path) -> dict:
 
 
 def select_markush(options: dict, breadth: str) -> dict:
-    """Return the selected definition and its diagram if it covers the full set."""
+    """Select a validated breadth."""
     if breadth not in BREADTHS:
         raise ValueError(f"неизвестная широта формулы: {breadth}")
     selected = options["breadths"][breadth]
@@ -131,7 +131,7 @@ def select_markush(options: dict, breadth: str) -> dict:
 
 
 def build_archive_options(archive_path: Path) -> list[dict]:
-    """Run each <dataset>/input/structures.sdf in a test bundle."""
+    """Process archived SDF datasets."""
     datasets = []
     seen = set()
     temp_root = Path(gettempdir()).resolve()

@@ -1,4 +1,4 @@
-"""Draw a Markush scaffold using the layout and labels of the reference diagrams."""
+"""Draw Markush scaffolds."""
 
 from math import cos, dist, radians, sin
 
@@ -157,7 +157,7 @@ def _reference_diagram(formula: Formula) -> bytes:
 
 
 def _layout_coordinates(molecule):
-    """Use RDKit to arrange the schematic graph, then fit it to the report canvas."""
+    """Fit graph to canvas."""
     Chem.SanitizeMol(molecule)
     rdDepictor.Compute2DCoords(molecule)
     conformer = molecule.GetConformer()
@@ -180,7 +180,7 @@ def _draw_ordered_bond(canvas, start, end, order, start_gap, end_gap):
 
 
 def _generic_diagram(formula: Formula) -> bytes:
-    """Draw other scaffold topologies with the same colours and labels as the reference."""
+    """Draw other scaffold topologies."""
     molecule = Chem.RWMol()
     labels = {}
     bonds = []

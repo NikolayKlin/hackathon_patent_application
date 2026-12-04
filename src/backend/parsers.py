@@ -1,4 +1,4 @@
-"""Read small-molecule SDF files and draw the structures as PNGs."""
+"""Read and draw SDF structures."""
 
 import argparse
 import json
@@ -14,7 +14,7 @@ from rdkit.Chem import Draw, inchi, rdDepictor, rdMolDescriptors
 DEFAULT_PNG_DIR = Path("data") / "structures_png"
 _SUBSCRIPT_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
-# The first atom of each fragment attaches to the rest of the molecule.
+# First atom attaches.
 _SUP_FRAGMENTS = {
     "CF3": "C(F)(F)F",
     "OCF3": "OC(F)(F)F",
@@ -103,7 +103,7 @@ def _expand_sup_groups(mol: Chem.Mol) -> Chem.Mol:
     expanded = Chem.RWMol(mol)
     for index, smiles in replacements.items():
         fragment = Chem.MolFromSmiles(smiles)
-        # Replacing the atom in place preserves its bond to the rest of the molecule.
+        # Preserve existing bonds.
         expanded.ReplaceAtom(index, fragment.GetAtomWithIdx(0))
         indices = {0: index}
         for atom in list(fragment.GetAtoms())[1:]:
@@ -138,7 +138,7 @@ def _write_structure_png(mol: Chem.Mol, path: Path) -> None:
 
 
 def iter_sdf_molecules(sdf_path: str | Path) -> Iterator[tuple[int, Chem.Mol]]:
-    """Read numbered records with their SUP groups expanded, without rendering images."""
+    """Expand numbered SDF records."""
     path = Path(sdf_path)
     source = path.read_text(encoding="utf-8-sig")
     if not source.strip():
@@ -164,7 +164,7 @@ def iter_sdf_molecules(sdf_path: str | Path) -> Iterator[tuple[int, Chem.Mol]]:
 def parse_sdf(
     sdf_path: str | Path, png_dir: str | Path = DEFAULT_PNG_DIR
 ) -> list[SdfRecord]:
-    """Return one record per molecule and write its PNG in a per-source folder."""
+    """Export records and structure images."""
     path = Path(sdf_path)
     output_dir = Path(png_dir) / path.stem
     records: list[SdfRecord] = []

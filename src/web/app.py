@@ -8,16 +8,20 @@ import shutil
 import sys
 import uuid
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
+from time import monotonic
 from zipfile import BadZipFile
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
+from docx.table import Table
 from flask import Flask, jsonify, render_template, request, send_file, session, url_for
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
@@ -29,7 +33,7 @@ SRC_DIR = BASE_DIR.parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from backend import markush, markush_preview, matcher, parsers, section_prompts
+from backend import markush, markush_preview, matcher, parsers, patent_tables, section_prompts
 
 app = Flask(__name__)
 app.config.update(
@@ -40,6 +44,10 @@ app.config.update(
 
 UPLOAD_ROOT = BASE_DIR / "uploads"
 FILE_LOCK = RLock()
+GENERATION_TIMEOUT = 5 * 60 * 60  # seconds per Ollama call
+GENERATION_POOL = ThreadPoolExecutor(max_workers=4)
+GENERATION_LOCK = RLock()
+GENERATION_JOBS = {}
 ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 DOCX_MIME = (
@@ -47,7 +55,6 @@ DOCX_MIME = (
     "wordprocessingml.document"
 )
 
-# Лимиты используются и сервером, и шаблоном, и JavaScript.
 FILE_GROUPS = {
     "structures": {
         "title": "Загрузка структур .sdf",
@@ -106,9 +113,7 @@ def get_secret_key():
 
 app.secret_key = get_secret_key()
 
-# ----------------------------------------------------------------------
 # Файлы текущей сессии
-# ----------------------------------------------------------------------
 
 def session_folder():
     session_id = session.get("upload_session")
@@ -120,7 +125,7 @@ def session_folder():
     return UPLOAD_ROOT / session_id
 
 def cache_folder():
-    # Совместимо с кэшем предыдущей версии приложения.
+    # Совместимость со старым кэшем.
     return session_folder() / "_backend_v2"
 
 def list_files(kind):
@@ -161,9 +166,7 @@ def limit_error(kind):
         return "Можно загрузить только один SDF. Чтобы заменить его, удалите предыдущий файл."
     return "В этом окне можно загрузить не более 5 файлов."
 
-# ----------------------------------------------------------------------
 # Чтение SDF и таблиц
-# ----------------------------------------------------------------------
 
 def read_activity_table(path, work_dir):
     if path.suffix.lower() == ".xlsx":
@@ -172,7 +175,6 @@ def read_activity_table(path, work_dir):
     if path.suffix.lower() != ".csv":
         raise ValueError("Ожидался файл XLSX или CSV.")
 
-    # CSV временно преобразуется в XLSX, чтобы использовать тот же matcher.
     with path.open("r", encoding="utf-8-sig", newline="") as source:
         sample = source.read(8192)
         if not sample.strip():
@@ -209,13 +211,12 @@ def read_activity_table(path, work_dir):
             return matcher.parse_excel(excel_path)
 
 def process_backend_file(kind, path):
-    # В присланном backend нет парсеров Word.
     if kind not in {"structures", "activity"}:
         return None
 
     file_id, original_name = path.name.split("__", 1)
     directory = cache_folder() / file_id
-    result_path = directory / "result.json"
+    result_path = directory / ("activity-v2.json" if kind == "activity" else "result.json")
 
     if result_path.is_file():
         return json.loads(result_path.read_text(encoding="utf-8"))
@@ -226,7 +227,6 @@ def process_backend_file(kind, path):
         if kind == "structures":
             records = parsers.parse_sdf(path, png_dir=directory / "png")
 
-            # Внутри запускаются markush_split, markush_verify и markush_draw.
             options = markush.build_options(path)
             options["source"]["file"] = original_name
 
@@ -264,7 +264,7 @@ def processed_files(kind):
         ]
 
 def current_structure():
-    """Ноль или один SDF. Старые сессии не очищаем автоматически."""
+    """Return the current SDF."""
     with FILE_LOCK:
         items = list_files("structures")
 
@@ -353,9 +353,7 @@ def build_registry(source):
 
     return registry, report, len(tables), len(excel_records)
 
-# ----------------------------------------------------------------------
 # Страница и загрузки
-# ----------------------------------------------------------------------
 
 @app.get("/")
 def index():
@@ -372,35 +370,80 @@ def index():
 def get_files():
     return jsonify(files=all_files())
 
-def generate_pharma_text():
-    prompt = "напиши текст на английском 70 слов про применение ИИ в фармацевтике"
+@app.post("/api/test-summary")
+def generate_test_summary():
+    prompt = (
+        "Write one sentence in English for the abstract of a patent application. "
+        "Return only the sentence. Use only this fact: the device records temperature."
+    )
 
+    return generate_text(prompt)
+
+@app.post("/api/generate/<section>")
+def generate_section(section):
+    if section not in SECTION_NAMES:
+        return jsonify(error="Неизвестный раздел."), 404
+    data = request.get_json()
+    prompt = data.get("prompt") if isinstance(data, dict) else None
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Промпт раздела пуст.")
+    if request.headers.get("Prefer") == "respond-async":
+        owner = session_folder().name
+        with GENERATION_LOCK:
+            for key, (_, future, started) in list(GENERATION_JOBS.items()):
+                if future.done() and monotonic() - started > GENERATION_TIMEOUT + 3600:
+                    del GENERATION_JOBS[key]
+            if sum(not future.done() for _, future, _ in GENERATION_JOBS.values()) >= 4:
+                return jsonify(error="Модель занята. Попробуйте позже."), 429
+            job = uuid.uuid4().hex
+            GENERATION_JOBS[job] = (owner, GENERATION_POOL.submit(model_result, prompt), monotonic())
+        return jsonify(status_url=url_for("generation_status", job=job)), 202
+    return generate_text(prompt)
+
+
+@app.get("/api/generation-status/<job>")
+def generation_status(job):
+    with GENERATION_LOCK:
+        record = GENERATION_JOBS.get(job)
+    if not record or record[0] != session_folder().name:
+        return jsonify(error="Задача не найдена. Запустите генерацию раздела ещё раз."), 404
+    if not record[1].done():
+        return jsonify(status="running"), 202
+    payload, status = record[1].result()
+    return jsonify(payload), status
+
+
+def generate_text(prompt):
+    payload, status = model_result(prompt)
+    return jsonify(payload), status
+
+
+def model_result(prompt):
     try:
         result = subprocess.run(
             [
-                "docker", "exec", "ollama-ollama-1",
-                "ollama", "run", "qwen-distill-2b", prompt,
+                "docker", "exec", "-i", "ollama-ollama-1",
+                "ollama", "run", "patent-assistant:step2", "--think=false", "--hidethinking",
             ],
-            stdin=subprocess.DEVNULL,
+            input=prompt,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=20000, ###############################################################################################
+            timeout=GENERATION_TIMEOUT,
             check=True,
         )
-    except subprocess.TimeoutExpired as error:
-        raise ValueError("Модель не успела ответить за 5 минут.") from error
-    except subprocess.CalledProcessError as error:
-        app.logger.error("Ошибка Ollama: %s", error.stderr.strip())
-        raise ValueError("Не удалось получить ответ модели. Подробности в терминале Flask.") from error
-    except OSError as error:
-        raise ValueError(f"Не удалось запустить docker: {error}") from error
+    except subprocess.TimeoutExpired:
+        return {"error": "Модель не успела ответить за 5 часов."}, 504
+    except (OSError, subprocess.CalledProcessError):
+        app.logger.exception("Не удалось вызвать Ollama")
+        return {"error": "Не удалось вызвать Ollama. Проверьте контейнер и модель."}, 502
 
-    text = clean_document_text(result.stdout).strip()
+    answer = re.sub(r"<think>.*?(?:</think>|$)", "", result.stdout, flags=re.S)
+    text = clean_document_text(answer).strip()
     if not text:
-        raise ValueError("Модель вернула пустой ответ.")
+        return {"error": "Модель вернула пустой ответ."}, 502
 
-    return text
+    return {"text": text}, 200
 
 @app.post("/api/upload/<kind>")
 def upload(kind):
@@ -471,9 +514,7 @@ def reset():
 
     return jsonify(success=True)
 
-# ----------------------------------------------------------------------
 # Единственная формула и три широты
-# ----------------------------------------------------------------------
 
 @app.get("/api/backend/markush")
 def get_formula():
@@ -510,9 +551,7 @@ def get_formula_definition(file_id, breadth):
     source = structure_by_id(file_id)
     return jsonify(markush.select_markush(source["options"], breadth))
 
-# ----------------------------------------------------------------------
 # Черновик заявки
-# ----------------------------------------------------------------------
 
 def read_thresholds(data):
     raw = data.get("thresholds", {})
@@ -548,7 +587,6 @@ def read_selection(data, source):
     choice = data.get("markush_selection")
 
     if choice is None:
-        # Разрешаем черновик без формулы, если её действительно нельзя выбрать.
         if source and source["options"]["formula"] is not None:
             available = any(
                 entry["coverage"]["covered"] and not entry["coverage"]["missing"]
@@ -570,104 +608,37 @@ def read_selection(data, source):
 
     return markush.select_markush(source["options"], breadth)
 
-def build_draft(data, *, prompt_dir=None):
-    if not isinstance(data, dict):
-        raise ValueError("Некорректные данные заявки.")
-
-    thresholds = read_thresholds(data)
-    source = current_structure()
-    selection = read_selection(data, source)
-    registry, report, table_count, row_count = build_registry(source)
-    files = all_files()
-
-    summary = []
-
-    if selection:
-        summary.append(f"Формула Маркуша: {source['name']}.")
-        summary.append(f"Широта: {selection['breadth']['label']}.")
-    else:
-        summary.append("Формула Маркуша не включена в черновик.")
-
-    if source:
-        summary.append(f"Записей соединений в SDF: {len(registry)}.")
-
-    description = []
-
-    for group, title in THRESHOLD_GROUPS.items():
-        a, b, c = thresholds[group]
-        description.append(f"{title} (нМ): 0 < A ≤ {a} < B ≤ {b} < C ≤ {c} < D.")
-
-    if table_count:
-        description.append(
-            f"Таблиц активности: {table_count}. Строк соединений: {row_count}."
-        )
-
-    if report is not None:
-        description.append(
-            f"Сопоставлено по Compound_No: {report['matched_compounds']}. "
-            f"Расхождений: {report['discrepancy_count']}."
-        )
-
-        for issue in report["discrepancies"]:
-            message = issue["message"]
-            if issue.get("excel_cell"):
-                message += f" Источник: {issue['excel_cell']}."
-            description.append(message)
-
-    elif source or table_count:
-        description.append("Для сверки нужны и SDF, и таблица активности.")
-
-    materials = [
-        item["name"]
-        for group in ("activity", "synthetic", "biologist")
-        for item in files[group]
-    ]
-
-    sections = {
-        "summary": summary,
-        "description": description,
-        "examples": materials or ["Материалы для примеров пока не загружены."],
-        "claims": ["Текст формулы изобретения пока не заполнен."],
-    }
-
-    raw_notes = data.get("corrections", {})
-    if not isinstance(raw_notes, dict):
-        raise ValueError("Некорректный формат правок.")
-
-    notes = {}
-    for key in CORRECTION_NAMES:
-        text = raw_notes.get(key, "")
-        if not isinstance(text, str):
-            raise ValueError("Правка должна содержать текст.")
-
-        text = clean_document_text(text).strip()
-        if text:
-            notes[key] = text
-
-    if prompt_dir is not None:
-        prompts = section_prompts.build_section_prompts(
-            selection=selection,
-            registry=registry,
-            report=report,
-            synthetic_files=[(item["name"], source_path("synthetic", item)) for item in files["synthetic"]],
-            biology_files=[(item["name"], source_path("biologist", item)) for item in files["biologist"]],
-            corrections=notes,
-        )
-        section_prompts.write_section_prompts(prompt_dir, prompts)
-
-    return sections, notes, selection
-
 @app.post("/api/draft")
 def preview_draft():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise ValueError("Некорректные данные заявки.")
     batch_id = uuid.uuid4().hex
     with FILE_LOCK:
-        directory = cache_folder() / "prompts" / batch_id
-        sections, _, _ = build_draft(request.get_json(), prompt_dir=directory)
-    prompt_files = {
-        section: {"name": filename, "url": url_for("download_section_prompt", batch_id=batch_id, section=section)}
-        for section, filename in section_prompts.PROMPT_FILENAMES.items()
-    }
-    return jsonify(sections=sections, prompt_files=prompt_files)
+        read_thresholds(data)
+        source = current_structure()
+        selection = read_selection(data, source)
+        registry, report, _, _ = build_registry(source)
+        # Keep unmatched activity records.
+        registered = {row.get("compound_no") for row in registry}
+        registry = list(registry)
+        for table in processed_files("activity"):
+            for row in table["rows"]:
+                if row["compound_no"] not in registered:
+                    registry.append({"compound_no": row["compound_no"],
+                                     "excel_usp1_ic50_nm": row["usp1_ic50_nm"],
+                                     "excel_mda_ic50_nm": row["mda_ic50_nm"]})
+        files = all_files()
+        prompts = section_prompts.build_section_prompts(
+            selection=selection, registry=registry, report=report,
+            synthetic_files=[(f["name"], source_path("synthetic", f)) for f in files["synthetic"]],
+            biology_files=[(f["name"], source_path("biologist", f)) for f in files["biologist"]],
+        )
+        section_prompts.write_section_prompts(cache_folder() / "prompts" / batch_id, prompts)
+    return jsonify(prompts=prompts, prompt_files={
+        key: {"name": name, "url": url_for("download_section_prompt", batch_id=batch_id, section=key)}
+        for key, name in section_prompts.PROMPT_FILENAMES.items()
+    })
 
 @app.get("/api/prompts/<batch_id>/<section>")
 def download_section_prompt(batch_id, section):
@@ -684,7 +655,17 @@ def download_section_prompt(batch_id, section):
 
 @app.post("/api/download")
 def download():
-    sections, notes, selection = build_draft(request.get_json())
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise ValueError("Некорректные данные заявки.")
+    sections = data.get("sections")
+    if not isinstance(sections, dict) or sections.keys() != SECTION_NAMES.keys() or not all(
+        isinstance(text, str) for text in sections.values()
+    ):
+        raise ValueError("Передайте тексты всех четырёх разделов.")
+    thresholds = read_thresholds(data)
+    source = current_structure()
+    read_selection(data, source)
     document = Document()
 
     for style_name, size in (("Normal", 16.5), ("Heading 1", 24)):
@@ -693,35 +674,32 @@ def download():
         font.size = Pt(size)
         font.color.rgb = RGBColor.from_string("111111")
 
-    document.add_heading("Патентная заявка", level=1)
+    document.add_heading("Patent Application", level=0)
 
     for key, title in SECTION_NAMES.items():
         document.add_heading(title, level=1)
 
-        for paragraph in sections[key]:
+        for paragraph in sections[key].splitlines():
             document.add_paragraph(clean_document_text(paragraph))
 
-        if key == "summary" and selection:
-            png = base64.b64decode(selection["formula"]["diagram_png_base64"])
+        if key == "summary" and source and source["options"]["formula"]:
+            # Reuse preview bytes.
+            png = base64.b64decode(source["options"]["formula"]["diagram_png_base64"])
             document.add_picture(BytesIO(png), width=Inches(5.8))
 
-    if notes:
-        document.add_heading("Правки", level=1)
-
-        for key, text in notes.items():
-            paragraph = document.add_paragraph()
-            paragraph.add_run(CORRECTION_NAMES[key]).bold = True
-            document.add_paragraph(text)
-
-    model_text = generate_pharma_text()
-    document.add_paragraph(model_text)
+        if key == "description":
+            tables = [(source_path("activity", t), t["rows"]) for t in processed_files("activity")]
+            patent_tables.append_tables(document, tables, thresholds, source["records"] if source else [])
 
     output = BytesIO()
     document.save(output)
 
     if request.accept_mimetypes.best == "application/json":
         return jsonify(
-            text=model_text,
+            preview=document_preview(document),
+            text="\n\n".join(
+                title + "\n" + sections[key] for key, title in SECTION_NAMES.items()
+            ),
             docx=base64.b64encode(output.getvalue()).decode("ascii"),
         )
 
@@ -734,6 +712,26 @@ def download():
         download_name="patent_application.docx",
         max_age=0,
     )
+
+def document_preview(document):
+    """Preview DOCX blocks in order."""
+    def pictures(paragraph):
+        images = []
+        for blip in paragraph._p.xpath(".//a:blip"):
+            part = paragraph.part.related_parts[blip.get(qn("r:embed"))]
+            images.append("data:image/png;base64," + base64.b64encode(part.blob).decode("ascii"))
+        return images
+
+    blocks = []
+    for block in document.iter_inner_content():
+        if isinstance(block, Table):
+            blocks.append({"rows": [[
+                {"text": cell.text, "images": [img for p in cell.paragraphs for img in pictures(p)]}
+                for cell in row.cells
+            ] for row in block.rows]})
+        else:
+            blocks.append({"text": block.text, "images": pictures(block)})
+    return blocks
 
 @app.errorhandler(ValueError)
 def invalid_value(error):

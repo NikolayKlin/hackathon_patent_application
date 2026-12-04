@@ -9,7 +9,9 @@ const state = {
     formula: null,
     selection: null,
     sections: {},
-    corrections: {},
+    prompts: {},
+    pending: {},
+    draftKey: null,
     documentBlob: null
 };
 
@@ -21,7 +23,7 @@ const backButton = byId("back-button");
 const workspace = byId("workspace");
 const breadthSelect = byId("markush-breadth");
 const sectionSelect = byId("correction-section");
-const correctionText = byId("correction-text");
+
 
 const stages = [...document.querySelectorAll("[data-stage]")];
 const progressSteps = [...document.querySelectorAll("[data-step]")];
@@ -45,24 +47,25 @@ async function checkedFetch(path, options = {}) {
 
     if (!response.ok) {
         let message = `Ошибка запроса (${response.status}).`;
+        let serverError = false;
 
         try {
             const data = await response.json();
-            if (data.error) message = data.error;
+            if (data.error) { message = data.error; serverError = true; }
         } catch {
-            // Прокси или Flask может вернуть HTML-страницу ошибки.
+            // Ответ не в JSON.
         }
 
-        throw new Error(message);
+        throw Object.assign(new Error(message), { status: response.status, serverError });
     }
 
     return response;
 }
 
-function postJSON(path, data) {
+function postJSON(path, data, headers = {}) {
     return checkedFetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(data)
     });
 }
@@ -233,7 +236,7 @@ function validateThresholds() {
     }
 }
 
-/* Этап 2. Одна формула и выбор широты */
+/* Выбор широты */
 
 function setFormulaMessage(text = "") {
     const message = byId("markush-message");
@@ -335,7 +338,7 @@ breadthSelect.addEventListener("change", () => {
     }
 });
 
-/* Общие данные для черновика и DOCX */
+/* Данные заявки */
 
 function collectData() {
     const thresholds = {};
@@ -346,41 +349,147 @@ function collectData() {
 
     return {
         thresholds,
-        markush_selection: state.selection ? { ...state.selection } : null,
-        corrections: { ...state.corrections }
+        markush_selection: state.selection ? { ...state.selection } : null
     };
 }
 
-/* Этап 3. Просмотр раздела и правки */
+/* Редактор разделов */
+
+// Черновик текущей вкладки.
+const draftStorage = "patent-editor:tab:v1";
+function saveDraft() {
+    if (!state.draftKey) return;
+    try {
+        window.sessionStorage.setItem(draftStorage, JSON.stringify({
+            signature: state.draftKey, prompts: state.prompts, sections: state.sections,
+            pending: state.pending,
+        }));
+    } catch {
+        // Сохраняем хотя бы ссылки.
+        try {
+            window.sessionStorage.setItem(draftStorage, JSON.stringify({
+                signature: state.draftKey, pending: state.pending,
+            }));
+        } catch { /* In-memory reconnect still works. */ }
+    }
+}
+
+function savedDraft() {
+    try { return JSON.parse(window.sessionStorage.getItem(draftStorage)); }
+    catch { return null; }
+}
 
 function renderDraft() {
     const selected = sectionSelect.value;
     const keys = selected === "all" ? sectionOrder : [selected];
     const preview = byId("draft-preview");
-
     preview.replaceChildren();
-
     for (const key of keys) {
         const block = makeElement("section", "draft-block");
-        block.append(makeElement("h3", "", sectionNames[key]));
-
-        for (const paragraph of state.sections[key] || []) {
-            block.append(makeElement("p", "", paragraph));
+        block.append(makeElement("h2", "small-heading", sectionNames[key]));
+        const columns = makeElement("div", "correction-columns");
+        for (const [caption, values] of [["Текст раздела", state.sections], ["Промпт раздела", state.prompts]]) {
+            const label = makeElement("label", "preview-column", caption);
+            const field = makeElement("textarea", "section-editor");
+            field.setAttribute("aria-label", `${caption}: ${sectionNames[key]}`);
+            field.value = values[key] ?? "";
+            field.readOnly = Boolean(state.pending[key]);
+            field.addEventListener("input", () => { values[key] = field.value; saveDraft(); });
+            label.append(field);
+            columns.append(label);
         }
-
+        const button = makeElement("button", "", state.pending[key]
+            ? `Продолжить ожидание ${sectionNames[key]}` : `Перегенерировать ${sectionNames[key]}`);
+        button.type = "button";
+        button.addEventListener("click", () => runAction(async () => {
+            if (!state.pending[key] && state.sections[key] && !window.confirm(`Заменить только текст ${sectionNames[key]}?`)) return;
+            await generateSection(key);
+            setStatus(`${sectionNames[key]} обновлён.`);
+        }));
+        block.append(columns, button);
         preview.append(block);
     }
+}
 
-    correctionText.value = state.corrections[selected] || "";
+async function waitForJob(key) {
+    const job = state.pending[key];
+    let failures = 0;
+    for (;;) {
+        const seconds = failures ? Math.min(30, 3 * 2 ** failures) : 3;
+        await new Promise(resolve => window.setTimeout(resolve, seconds * 1000));
+        try {
+            const response = await checkedFetch(job.url, { cache: "no-store" });
+            if (response.status !== 202) return await response.json();
+            failures = 0;
+            const minutes = Math.floor((Date.now() - job.started) / 60000);
+            setStatus(`${sectionNames[key]}: задача ещё не завершена. Ожидание: ${minutes} мин.`);
+        } catch (error) {
+            if (error.serverError || (error.status && ![408, 429, 500, 502, 503, 504].includes(error.status))) {
+                delete state.pending[key];
+                saveDraft();
+                throw error;
+            }
+            if (++failures >= 12) {
+                throw new Error("Нет связи. Нажмите «Продолжить ожидание»: новая задача не нужна.");
+            }
+            setStatus(`Нет связи с сервером. Повторяю проверку ${sectionNames[key]} без новой генерации…`);
+        }
+    }
+}
+
+async function generateSection(key) {
+    setStatus(`Генерация ${sectionNames[key]}…`);
+    try {
+        let result;
+        if (!state.pending[key]) {
+            const response = await postJSON(`/api/generate/${key}`, { prompt: state.prompts[key] },
+                                      { Prefer: "respond-async" });
+            result = await response.json();
+            if (response.status === 202) {
+                state.pending[key] = { url: result.status_url, started: Date.now() };
+                saveDraft();
+            }
+        }
+        if (state.pending[key]) result = await waitForJob(key);
+        state.sections[key] = result.text;
+        delete state.pending[key];
+        saveDraft();
+    } catch (error) {
+        throw new Error(`${sectionNames[key]}: ${error.message}`);
+    } finally {
+        renderDraft();
+    }
+}
+
+async function enterEditor() {
+    const data = collectData();
+    const signature = JSON.stringify([state.files, data]);
+    if (signature !== state.draftKey) {
+        if (state.draftKey && !window.confirm("Исходные данные изменились. Создать новый черновик вместо текущего?")) return;
+        const saved = savedDraft();
+        const matching = saved?.signature === signature ? saved : null;
+        if (matching?.prompts) state.prompts = matching.prompts;
+        else {
+            const response = await postJSON("/api/draft", data);
+            state.prompts = (await response.json()).prompts;
+        }
+        state.sections = matching?.sections ?? {};
+        state.pending = matching?.pending ?? {};
+        state.draftKey = signature;
+        saveDraft();
+    }
+    showStage(3);
+    renderDraft();
+    // Сохраняем готовые разделы.
+    for (const key of sectionOrder) {
+        if (state.pending[key] || !(key in state.sections)) await generateSection(key);
+    }
+    setStatus();
 }
 
 sectionSelect.addEventListener("change", renderDraft);
 
-correctionText.addEventListener("input", () => {
-    state.corrections[sectionSelect.value] = correctionText.value;
-});
-
-/* Этап 4. Просмотр и скачивание DOCX */
+/* Экспорт DOCX */
 
 async function openDocument() {
     const viewer = byId("ready-preview");
@@ -389,7 +498,7 @@ async function openDocument() {
     showStage(4);
     setStatus();
     viewer.replaceChildren(
-        makeElement("p", "viewer-message", "Модель готовит ответ…")
+        makeElement("p", "viewer-message", "Формируется документ…")
     );
 
     try {
@@ -399,19 +508,43 @@ async function openDocument() {
                 "Content-Type": "application/json",
                 "Accept": "application/json"
             },
-            body: JSON.stringify(collectData())
+            body: JSON.stringify({
+                ...collectData(),
+                sections: Object.fromEntries(sectionOrder.map(key => [key, state.sections[key] ?? ""]))
+            })
         });
 
-        const { text, docx } = await response.json();
+        const { preview, docx } = await response.json();
         const bytes = Uint8Array.from(atob(docx), char => char.charCodeAt(0));
 
         state.documentBlob = new Blob([bytes], {
             type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         });
 
-        const paragraph = makeElement("p", "viewer-message", text);
-        paragraph.style.whiteSpace = "pre-wrap";
-        viewer.replaceChildren(paragraph);
+        const addContent = (element, item) => {
+            element.textContent = item.text;
+            for (const src of item.images) {
+                const image = makeElement("img");
+                image.src = src;
+                image.alt = "Chemical structure";
+                element.append(image);
+            }
+        };
+        viewer.replaceChildren();
+        for (const block of preview) {
+            if (!block.rows) {
+                const p = makeElement("p", "viewer-message");
+                addContent(p, block);
+                viewer.append(p);
+                continue;
+            }
+            const table = makeElement("table");
+            for (const row of block.rows) {
+                const tr = table.insertRow();
+                for (const cell of row) addContent(tr.insertCell(), cell);
+            }
+            viewer.append(table);
+        }
     } catch (error) {
         viewer.replaceChildren(
             makeElement("p", "viewer-message", error.message)
@@ -451,11 +584,13 @@ async function resetApplication() {
     clearFormula();
 
     state.sections = {};
-    state.corrections = {};
+    state.prompts = {};
+    state.draftKey = null;
+    state.pending = {};
+    try { window.sessionStorage.removeItem(draftStorage); } catch { /* unavailable */ }
     state.documentBlob = null;
 
     sectionSelect.value = "all";
-    correctionText.value = "";
 
     byId("draft-preview").replaceChildren();
     byId("ready-preview").replaceChildren();
@@ -475,15 +610,13 @@ nextButton.addEventListener("click", () => runAction(async () => {
             setStatus();
             break;
 
-        case 2: {
-            const response = await postJSON("/api/draft", collectData());
-            state.sections = (await response.json()).sections;
-            renderDraft();
-            showStage(3);
+        case 2:
+            await enterEditor();
             break;
-        }
 
         case 3:
+            if (sectionOrder.some(key => !state.sections[key]?.trim()) &&
+                !window.confirm("Есть пустые разделы. Всё равно сформировать документ?")) return;
             await openDocument();
             break;
 
@@ -502,4 +635,12 @@ backButton.addEventListener("click", () => runAction(async () => {
 }));
 
 renderFiles();
+// Восстанавливаем параметры черновика.
+try {
+    const [files, data] = JSON.parse(savedDraft()?.signature ?? "null") ?? [];
+    if (files && JSON.stringify(files) === JSON.stringify(state.files)) {
+        for (const input of thresholdInputs) input.value = data.thresholds[input.dataset.threshold] ?? "";
+        state.selection = data.markush_selection;
+    }
+} catch { /* Ignore stale drafts. */ }
 showStage(1);

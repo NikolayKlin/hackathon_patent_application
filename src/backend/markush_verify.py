@@ -1,4 +1,4 @@
-"""Verify whole molecules against attachment-aware Markush rules."""
+"""Verify Markush coverage."""
 
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -22,7 +22,7 @@ def _smiles(molecule) -> str:
 
 
 def molecular_identity(molecule) -> str:
-    """Canonical identity with isotope labels, charge and specified stereochemistry."""
+    """Preserve stereochemical identity."""
     copy = Chem.Mol(molecule)
     for atom in copy.GetAtoms():
         atom.SetAtomMapNum(0)
@@ -30,7 +30,7 @@ def molecular_identity(molecule) -> str:
 
 
 def _parts(molecule, compound, formula, mapping):
-    """Keep the mapped core and cut only real bonds to distinct branches."""
+    """Separate branches from mapped core."""
     core = set(compound.core)
     copy = Chem.Mol(molecule)
     for atom in copy.GetAtoms():
@@ -116,7 +116,7 @@ def _assembled_identity(scaffold: str, branches: tuple[str, ...]) -> str | None:
 
 @lru_cache(maxsize=4096)
 def _family(smiles: str) -> tuple[str, int, tuple[int, ...]] | None:
-    """Recognize simple neutral fragments whose size can be safely generalized."""
+    """Identify neutral fragment families."""
     fragment = Chem.MolFromSmiles(smiles)
     if fragment is None:
         return None
@@ -167,7 +167,7 @@ def _ranges(fragments: set[str]) -> dict:
 
 
 def compile_structure_rules(formula, members, molecules) -> dict:
-    """Record whole branches and their allowed joint assignments at each scaffold."""
+    """Compile joint branch assignments."""
     profiles = defaultdict(set)
     identities = set()
     failures = {}
@@ -213,7 +213,7 @@ def compile_structure_rules(formula, members, molecules) -> dict:
 
 
 def rules_at_breadth(rules: dict, breadth: str) -> dict:
-    """Keep only the rules applied at the requested breadth."""
+    """Select breadth rules."""
     if breadth not in {"narrow", "medium", "wide"}:
         raise ValueError("неизвестная широта формулы")
     scaffolds = []
@@ -240,7 +240,7 @@ def _allowed_fragment(site: dict, fragment: str) -> bool:
 
 
 def coverage_failure(molecule, compound, formula, rules: dict) -> str | None:
-    """Return a failure reason or confirm an exact reconstruction from permitted pieces."""
+    """Explain reconstruction failures."""
     source_identity = molecular_identity(molecule)
     profiles = {profile["scaffold"]: profile for profile in rules["scaffolds"]}
     failure = "Кольцевое ядро и места основных ветвей не совмещаются с формулой"

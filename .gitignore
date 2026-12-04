@@ -8,18 +8,18 @@ __pycache__/
 build/
 dist/
 
-# Local databases (do not commit patient data)
+# Private databases
 *.sqlite3
 *.db
 
-# Uploaded patent materials and generated files
+# Uploads and generated files
 /src/web/uploads/
 
 # IDE / editors
 .idea/
 .vscode/
 
-# macOS (AppleDouble files and Finder metadata from zipped archives)
+# macOS
 .DS_Store
 ._*
 .AppleDouble

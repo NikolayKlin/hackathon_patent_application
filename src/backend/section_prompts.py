@@ -1,4 +1,4 @@
-"""Build text prompts for the four sections of a patent application."""
+"""Build patent section prompts."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -141,7 +141,7 @@ def build_section_prompts(
 
 
 def write_section_prompts(output_dir: Path, prompts: Mapping[str, str]) -> None:
-    """Write a complete set in a new directory without replacing earlier results."""
+    """Save prompts without overwriting."""
     contents = [(name, prompts[section]) for section, name in PROMPT_FILENAMES.items()]
     output_dir.mkdir(parents=True)
     try:

@@ -41,7 +41,7 @@
 
     <main id="workspace" class="workspace">
 
-        <!-- Этап 1: загрузка файлов и пороги -->
+        <!-- Загрузка файлов -->
         <section class="stage upload-stage"
                  data-stage="1"
                  aria-label="Загрузка файлов">
@@ -105,7 +105,7 @@
             </div>
         </section>
 
-        <!-- Этап 2: единственная схема и выбор одной из трёх широт -->
+        <!-- Выбор широты -->
         <section class="stage ready-stage"
                  data-stage="2"
                  aria-labelledby="breadth-title"
@@ -129,7 +129,7 @@
             </div>
         </section>
 
-        <!-- Этап 3: просмотр раздела и ввод правок -->
+        <!-- Редактор разделов -->
         <section class="stage correction-stage"
                  data-stage="3"
                  aria-label="Правка заявки"
@@ -145,19 +145,10 @@
                 </select>
             </label>
 
-            <div class="correction-columns">
-                <section class="preview-column">
-                    <h1>Просмотр заявки / раздела</h1>
-                    <div id="draft-preview" class="box draft-preview"></div>
-                </section>
-
-                <textarea id="correction-text"
-                          placeholder="Что исправить"
-                          aria-label="Что исправить"></textarea>
-            </div>
+            <div id="draft-preview" class="box draft-preview"></div>
         </section>
 
-        <!-- Этап 4: просмотр итогового файла -->
+        <!-- Просмотр документа -->
         <section class="stage ready-stage"
                  data-stage="4"
                  aria-labelledby="ready-title"
@@ -178,8 +169,6 @@
 <script id="initial-files" type="application/json">{{ files | tojson }}</script>
 <script id="section-names" type="application/json">{{ section_names | tojson }}</script>
 
-<script defer src="{{ url_for('static', filename='js/jszip.min.js') }}"></script>
-<script defer src="{{ url_for('static', filename='js/docx-preview.min.js') }}"></script>
 <script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

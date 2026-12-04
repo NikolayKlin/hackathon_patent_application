@@ -242,7 +242,7 @@ textarea::placeholder {
     text-align: center;
 }
 
-/* Этап 1: загрузка файлов и пороги */
+/* Загрузка файлов */
 
 .upload-stage,
 .upload-grid,
@@ -524,7 +524,7 @@ textarea::placeholder {
     resize: none;
 }
 
-/* Этап 4: просмотр документа */
+/* Просмотр документа */
 
 .document-viewer {
     width: 100%;
@@ -580,7 +580,7 @@ textarea::placeholder {
     }
 }
 
-/* Телефоны: карточки и колонки правки располагаются вертикально */
+/* Мобильная раскладка */
 
 @media (max-width: 600px) {
     .selection-stage,
@@ -622,7 +622,7 @@ textarea::placeholder {
     }
 }
 
-/* Содержимое карточек теперь приходит из backend */
+/* Карточки формул */
 .markush-panel {
     overflow: auto;
 }
@@ -670,3 +670,14 @@ textarea::placeholder {
     white-space: pre-line;
     overflow-wrap: anywhere;
 }
+.section-editor {
+    display: block;
+    width: 100%;
+    min-height: 12em;
+    margin-bottom: .5em;
+    resize: vertical;
+}
+.document-viewer table { border-collapse: collapse; width: 100%; }
+.document-viewer td { padding: .4em; border: 1px solid var(--gray); }
+.document-viewer img { display: block; max-width: 100%; max-height: 20em; }
+.document-viewer td img { max-height: 7em; }
